@@ -10,17 +10,19 @@
 # 安全边界：
 #   - 只手动触发（workflow_dispatch），且只在默认分支 main 上运行，避免从分支改写脚本套取 secret；
 #   - permissions 只有 contents: read，不用 PAT、不写 GitHub、不动 tag、不改 Gitee 发行版正文；
-#   - 脚本 tools/ops/gitee-attach-ci.cjs 只发 GET 与 attach_files 的 POST，**从不 DELETE/PATCH**；
+#   - 脚本 tools/ops/gitee-attach-ci.cjs 的补传路径只发 GET 与 attach_files 的 POST，**从不 DELETE/PATCH**；
 #     已存在的同名同大小附件跳过（可重跑续传），同名不同大小视为冲突并中止，不覆盖不删除；
-#   - 目标是 GitHub Release 的全部已上传资产（v1.2.0：14 个产物 + SHA256SUMS，含 darwin 过渡别名；
-#     自动生成的源码 zip/tar.gz 不在 assets 内，不会传）；
-#   - runner 出口在境外，上传 Gitee 可能很慢或失败；失败时日志只输出 HTTP 状态、已传字节与响应摘要，
-#     绝不输出令牌。脚本先传 SHA256SUMS 以最快验证令牌与接口，再逐个传产物。
+#   - 目标是 GitHub Release 上传资产里去掉 `-darwin-` 过渡别名后的产物 + SHA256SUMS（与 tools/ops/gitee-attach.cjs
+#     同口径；v1.2.0：10 个非 darwin 产物 + SHA256SUMS；自动生成的源码 zip/tar.gz 不在 assets 内，不会传）；
+#   - runner 出口在境外，上传 Gitee 实测单连接仅约 11 KB/s：脚本用 Node 内置 https 流式并发上传（默认 14 连接，
+#     每 60s 输出实时进度），单次上限默认 10800s；进度/失败日志只输出 HTTP 状态、已发送字节与响应摘要，绝不输出令牌；
+#   - probe=true 是并发探针：在 Gitee 临时上传 3 个 6 MiB 自建测试文件测吞吐，随即只删除这三个刚建的测试附件并核对
+#     清单恢复原状；这是脚本里唯一会 DELETE 的路径，正常补传绝不删任何已有附件（包括旧版）。
 #
 # 手动触发：
 #   gh workflow run gitee-attach.yml -f tag=v1.2.0
 #   gh run list --workflow=gitee-attach.yml；gh run view <id> --log
-# 可填 dry_run=true 只下载、校验 SHA256 并列出待上传清单；only=文件名1,文件名2 仅处理子集。
+# 可填 dry_run=true 只下载校验并列出待上传清单；only=文件名1,文件名2 仅处理子集；probe=true 跑并发探针。
 
 name: 补传 Gitee 发行版附件
 
@@ -40,10 +42,15 @@ on:
         default: false
         type: boolean
       only:
-        description: '可选：只补传这些附件名（逗号分隔；留空 = Release 全部上传资产）'
+        description: '可选：只补传这些附件名（逗号分隔；留空 = 全部非 darwin 产物 + SHA256SUMS）'
         required: false
         default: ''
         type: string
+      probe:
+        description: '并发探针：临时上传 3 个 6 MiB 自建测试文件测吞吐并立即删除它们，不传产品'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -67,8 +74,5 @@ jobs:
           TAG: ${{ inputs.tag }}
           DRY_RUN: ${{ inputs.dry_run }}
           ONLY: ${{ inputs.only }}
-          GITEE_UPLOAD_ATTEMPTS: '2'
-          GITEE_UPLOAD_MAX_TIME: '900'      # 单文件单次上传上限 15 分钟；≈90 MiB 需均速 >100 KB/s，太慢就尽快失败并留日志
-          GITEE_UPLOAD_SPEED_LIMIT: '20000' # 连续 60s 低于 20 KB/s 即中止该次尝试
-          GITEE_UPLOAD_SPEED_TIME: '60'
+          PROBE: ${{ inputs.probe }}
         run: node tools/ops/gitee-attach-ci.cjs

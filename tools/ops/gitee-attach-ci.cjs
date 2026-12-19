@@ -6,9 +6,14 @@
 //     并过滤 `-darwin-` 过渡附件。
 //   - 本脚本：给 .github/workflows/gitee-attach.yml 的 workflow_dispatch 用，在 GitHub 托管 runner 上
 //     借仓库 secrets.GITEE_TOKEN 调 Gitee API。**只向目标 tag 的发行版补传缺失附件，绝不删改任何已有附件**
-//     （不删旧版、不删同名冲突件、不改发行版正文）。目标是 GitHub Release 的**全部上传资产**
-//     （14 个产物 + SHA256SUMS；GitHub 自动生成的源码包不在 assets 里，也不会传）。
+//     （不删旧版、不删同名冲突件、不改发行版正文）。目标是 GitHub Release 的上传资产里**去掉 `-darwin-`
+//     过渡别名后的非过渡产物 + SHA256SUMS**（与 gitee-attach.cjs 的过滤口径一致；v1.2.0：10 个非 darwin
+//     产物 + SHA256SUMS；GitHub 自动生成的源码包不在 assets 里，也不会传）。
 //     已存在的同名同大小附件跳过（可重跑续传）；同名不同大小视为冲突并中止，不自动覆盖。
+//
+// 并发探针（PROBE=true，仅手动、用于判断 runner→Gitee 是单连接限速还是总出口限速）：
+//   不上传产品，而是在临时目录生成 3 个 6 MiB 随机测试文件 → 用同一上传函数并发传到目标发行版 →
+//   打印每连接/总吞吐 → **立即 DELETE 自己刚建的测试附件**并核对清单恢复原状；不碰任何已有附件。
 //
 // 环境变量：
 //   TAG                   必填，已发布的 GitHub Release tag（如 v1.2.0）；Gitee 须已有同 tag 发行版
@@ -17,15 +22,19 @@
 //   GITHUB_TOKEN / GH_TOKEN  可选，读 GitHub Release API 用（避免匿名限流）
 //   DRY_RUN=true          可选，只下载、校验 SHA256、核对 Gitee 现状并列出待上传清单，不写 Gitee
 //   ONLY=name1,name2      可选，只处理这些附件（SHA256SUMS 清单仍会下载用于校验）
+//   PROBE=true            可选，跑并发探针（自建测试附件测完即删；忽略 ONLY/DRY_RUN）
 //   GITEE_ATTACH_DIR      可选，下载缓存目录（默认系统临时目录）；本地复用已下载文件时指定
-//   GITEE_UPLOAD_ATTEMPTS / GITEE_UPLOAD_MAX_TIME / GITEE_UPLOAD_SPEED_LIMIT / GITEE_UPLOAD_SPEED_TIME
-//                         可选，上传重试次数/单次最长秒数/低速中止阈值，一般不用改
-// 退出码：0 = 附件齐且核对通过（或 dry-run 成功）；1 = 失败。
+//   GITEE_UPLOAD_CONCURRENCY / GITEE_UPLOAD_ATTEMPTS / GITEE_UPLOAD_MAX_TIME /
+//   GITEE_UPLOAD_SPEED_LIMIT / GITEE_UPLOAD_SPEED_TIME / GITEE_UPLOAD_PROGRESS_MS
+//                         可选，并发数 / 重试次数 / 单次最长秒数 / 低速中止阈值 / 进度间隔；一般不用改
+//   GITEE_PROBE_CONCURRENCY / GITEE_PROBE_SIZE_MB  可选，探针并发数（默认 3）与单文件 MiB（默认 6）
+// 退出码：0 = 附件齐且核对通过（或 dry-run / 探针成功）；1 = 失败。
 'use strict';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const https = require('https');
 const { spawnSync } = require('child_process');
 
 const TAG = (process.env.TAG || '').trim();
@@ -35,12 +44,19 @@ if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(REPO)) fail(`GITHUB_REPOSITORY �
 const TOKEN = process.env.GITEE_TOKEN || '';
 const GH_TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
 const DRY_RUN = /^(1|true|yes)$/i.test(process.env.DRY_RUN || '');
+const PROBE = /^(1|true|yes)$/i.test(process.env.PROBE || '');
 const ONLY = String(process.env.ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const DL_DIR = process.env.GITEE_ATTACH_DIR || path.join(os.tmpdir(), `gitee-attach-${TAG}`);
-const ATTEMPTS = positiveInt('GITEE_UPLOAD_ATTEMPTS', 2);
-const MAX_TIME = positiveInt('GITEE_UPLOAD_MAX_TIME', 900);
-const SPEED_LIMIT = positiveInt('GITEE_UPLOAD_SPEED_LIMIT', 20000);
-const SPEED_TIME = positiveInt('GITEE_UPLOAD_SPEED_TIME', 60);
+// GitHub 托管 runner 到 Gitee 上传大文件很慢（实测单连接 ~11KB/s）：默认值按「多连接并行 + 长跑」设置；
+// 本机/小文件可自行调小；PROBE 模式下用短超时与更密的进度日志量测吞吐。
+const ATTEMPTS = positiveInt('GITEE_UPLOAD_ATTEMPTS', PROBE ? 1 : 2);
+const MAX_TIME = positiveInt('GITEE_UPLOAD_MAX_TIME', PROBE ? 180 : 10800);
+const SPEED_LIMIT = positiveInt('GITEE_UPLOAD_SPEED_LIMIT', PROBE ? 1 : 1000);
+const SPEED_TIME = positiveInt('GITEE_UPLOAD_SPEED_TIME', PROBE ? 180 : 120);
+const CONCURRENCY = positiveInt('GITEE_UPLOAD_CONCURRENCY', PROBE ? 3 : 14);
+const PROGRESS_EVERY_MS = positiveInt('GITEE_UPLOAD_PROGRESS_MS', PROBE ? 15000 : 60000);
+const PROBE_CONCURRENCY = positiveInt('GITEE_PROBE_CONCURRENCY', 3);
+const PROBE_SIZE_MB = positiveInt('GITEE_PROBE_SIZE_MB', 6);
 const GITEE_API = `https://gitee.com/api/v5/repos/${REPO}`;
 const GH_RELEASE_API = `https://api.github.com/repos/${REPO}/releases/tags/${encodeURIComponent(TAG)}`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -83,6 +99,27 @@ function giteeGet(apiPath) {
   return { code: Number.isFinite(code) ? code : 0, json, body, stderr: r.stderr, status: r.status };
 }
 
+// 仅探针清理用：DELETE 自己刚创建的测试附件（正常补传路径从不调用 DELETE）。
+function giteeDelete(apiPath) {
+  const r = runCurl(['-X', 'DELETE', '--noproxy', '*', '--connect-timeout', '30', '-m', '90', '-w', '\n%{http_code}',
+    '-H', `Authorization: Bearer ${TOKEN}`, GITEE_API + apiPath], { timeout: 100000 });
+  const raw = r.stdout || '';
+  const idx = raw.lastIndexOf('\n');
+  const code = idx >= 0 ? Number.parseInt(raw.slice(idx + 1), 10) : 0;
+  return { code: Number.isFinite(code) ? code : 0, body: idx >= 0 ? raw.slice(0, idx) : raw, stderr: r.stderr };
+}
+
+async function listAttachments(rid) {
+  let lastErr = '';
+  for (let i = 1; i <= 3; i++) {
+    const r = giteeGet(`/releases/${rid}/attach_files`);
+    if (r.code === 200 && Array.isArray(r.json)) return r.json;
+    lastErr = `HTTP ${r.code || '无'}${r.stderr ? ' ' + cleanErr(r.stderr).slice(0, 160) : ''}${r.code !== 200 ? ' body=' + cleanErr(r.body).slice(0, 200) : ''}`;
+    await sleep(1500 * i);
+  }
+  throw new Error(`读取 Gitee 发行版附件列表失败：${lastErr}`);
+}
+
 function sha256File(file) {
   return new Promise((resolve, reject) => {
     const h = crypto.createHash('sha256');
@@ -91,6 +128,157 @@ function sha256File(file) {
     s.on('end', () => resolve(h.digest('hex')));
     s.on('error', reject);
   });
+}
+
+// 上传一个附件到 Gitee（Node 内置 https，流式 multipart，不把令牌放命令行参数）。
+// 返回 { status, http, uploaded, elapsed, body, error }；每 PROGRESS_EVERY_MS 打一条实时进度日志。
+function uploadOnce(filePath, rid) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const name = path.basename(filePath);
+    const boundary = '----giteeattach' + crypto.randomBytes(12).toString('hex');
+    const pre = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`);
+    const post = Buffer.from(`\r\n--${boundary}--\r\n`);
+    const fileSize = fs.statSync(filePath).size;
+    const total = pre.length + fileSize + post.length;
+    const url = new URL(`${GITEE_API}/releases/${rid}/attach_files`);
+    let uploaded = 0;
+    let responseBody = '';
+    let settled = false;
+    let progressTimer = null;
+    let rs = null;
+    let req = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (progressTimer) clearInterval(progressTimer);
+      try { if (rs) rs.destroy(); } catch { /* ignore */ }
+      try { req.destroy(); } catch { /* ignore */ }
+      resolve({ status: 0, http: 0, uploaded, elapsed: (Date.now() - start) / 1000, body: responseBody, error: '', ...result });
+    };
+    try {
+      const reqOptions = {
+        method: 'POST',
+        hostname: url.hostname,
+        port: 443,
+        path: url.pathname + url.search,
+        headers: {
+          Authorization: `Bearer ${TOKEN}`,
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'Content-Length': total,
+          Accept: 'application/json',
+          'User-Agent': 'gitee-attach-ci/1.0',
+        },
+      };
+      req = https.request(reqOptions, (res) => {
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { if (responseBody.length < 8192) responseBody += chunk; });
+        res.on('end', () => finish({ http: res.statusCode || 0 }));
+        res.on('error', (e) => finish({ status: -1, error: e.message || String(e) }));
+      });
+      req.setTimeout(30000, () => { req.destroy(new Error('socket idle > 30s')); });
+      req.on('error', (e) => finish({ status: -1, error: e.message || String(e) }));
+      req.write(pre);
+      rs = fs.createReadStream(filePath);
+      let lastTickAt = start;
+      let lastTickBytes = 0;
+      let slowSince = null;
+      progressTimer = setInterval(() => {
+        const now = Date.now();
+        const dt = Math.max(0.001, (now - lastTickAt) / 1000);
+        const rate = (uploaded - lastTickBytes) / dt;
+        const elapsed = (now - start) / 1000;
+        log(`…上传 ${name} 已发送 ${(uploaded / 1048576).toFixed(2)}/${(fileSize / 1048576).toFixed(1)} MiB（窗口 ${rate.toFixed(0)} B/s，已用 ${elapsed.toFixed(0)}s）`);
+        lastTickAt = now; lastTickBytes = uploaded;
+        if (elapsed > MAX_TIME) { finish({ status: 28, error: `超过单次上限 ${MAX_TIME}s` }); return; }
+        if (SPEED_LIMIT > 0) {
+          if (rate < SPEED_LIMIT) { if (slowSince === null) slowSince = now; } else slowSince = null;
+          if (slowSince !== null && (now - slowSince) / 1000 >= SPEED_TIME - 0.5) {
+            finish({ status: 28, error: `速度持续 <${SPEED_LIMIT} B/s 达 ${Math.round((now - slowSince) / 1000)}s（窗口 ${rate.toFixed(0)} B/s）` });
+          }
+        }
+      }, PROGRESS_EVERY_MS);
+      rs.on('data', (chunk) => {
+        uploaded += chunk.length;
+        if (!req.write(chunk)) { rs.pause(); req.once('drain', () => { if (!settled) rs.resume(); }); }
+      });
+      rs.on('end', () => { if (!settled) req.end(post); });
+      rs.on('error', (e) => finish({ status: -1, error: e.message || String(e) }));
+    } catch (e) {
+      finish({ status: -1, error: e.message || String(e) });
+    }
+  });
+}
+
+// 并发探针：自建少量测试附件 → 并发上传量测 → 立即删除自己刚建的附件并核对原清单未变。
+async function runProbe() {
+  if (!TOKEN) fail('PROBE=true 需要 GITEE_TOKEN（会自建并删除测试附件）');
+  log(`PROBE=true：自建 ${PROBE_CONCURRENCY} 个 ${PROBE_SIZE_MB} MiB 随机测试附件（测完即删，仅删自己创建的精确文件名/ID）`);
+  const gRel = giteeGet(`/releases/tags/${encodeURIComponent(TAG)}`);
+  if (gRel.code !== 200 || !gRel.json || typeof gRel.json !== 'object' || !gRel.json.id) {
+    fail(`Gitee 上找不到 ${TAG} 的发行版或 API 不可用（HTTP ${gRel.code || '无'}）`);
+  }
+  const rid = gRel.json.id;
+  const before = await listAttachments(rid);
+  log(`探针前 Gitee 附件 ${before.length} 个：${before.map((f) => `${f.name}#${f.id}`).join(', ') || '无'}`);
+  const probeDir = path.join(DL_DIR, `probe-${process.pid}-${Date.now()}`);
+  fs.mkdirSync(probeDir, { recursive: true });
+  const stamp = `${Date.now()}-${process.pid}`;
+  const files = [];
+  const size = PROBE_SIZE_MB * 1048576;
+  for (let i = 1; i <= PROBE_CONCURRENCY; i++) {
+    const name = `gitee-attach-probe-${stamp}-${i}.bin`;
+    const p = path.join(probeDir, name);
+    const fd = fs.openSync(p, 'w');
+    try { let remaining = size; while (remaining > 0) { const n = Math.min(remaining, 1048576); fs.writeSync(fd, crypto.randomBytes(n)); remaining -= n; } } finally { fs.closeSync(fd); }
+    files.push({ name, p, size });
+  }
+  log(`已生成测试文件（${PROBE_SIZE_MB} MiB/个）：${files.map((f) => f.name).join(', ')}`);
+  const started = Date.now();
+  const results = [];
+  await Promise.all(files.map(async (f) => {
+    log(`== [探针] 上传 ${f.name}（${PROBE_SIZE_MB} MiB）==`);
+    const r = await uploadOnce(f.p, rid);
+    const avg = r.uploaded / Math.max(r.elapsed, 0.001);
+    const row = {
+      name: f.name, uploaded: r.uploaded, elapsed: Number(r.elapsed.toFixed(1)), avgBps: Number(avg.toFixed(0)),
+      status: r.status, http: r.http, error: cleanErr(r.error || '').slice(0, 160), response: cleanErr(r.body || '').slice(0, 200),
+    };
+    results.push(row);
+    log(`[探针] 结束 ${f.name}：已发送 ${r.uploaded} 字节（${(r.uploaded / 1048576).toFixed(2)} MiB），用时 ${r.elapsed.toFixed(1)}s，均速 ${avg.toFixed(0)} B/s，status=${r.status} http=${r.http}${row.error ? ' error=' + row.error : ''}`);
+  }));
+  const wall = (Date.now() - started) / 1000;
+  const totalUploaded = results.reduce((a, r) => a + r.uploaded, 0);
+  const agg = totalUploaded / Math.max(wall, 0.001);
+  // 收集本次探针实际产生的附件（严格按本次随机前缀的精确文件名匹配；最多等 3s 让服务端落库）
+  await sleep(3000);
+  let after = [];
+  try { after = await listAttachments(rid); } catch (e) { log('[探针] 读取上传后清单失败：' + (e.message || e)); }
+  const own = after.filter((f) => files.some((x) => x.name === f.name));
+  // 清理：只删自己生成的精确文件名对应 ID，逐个 DELETE
+  const cleanup = [];
+  for (const f of own) {
+    let deleted = false; let last = '';
+    for (let attempt = 1; attempt <= 3 && !deleted; attempt++) {
+      const d = giteeDelete(`/releases/${rid}/attach_files/${f.id}`);
+      if (d.code >= 200 && d.code < 300) { deleted = true; cleanup.push(`${f.name}#${f.id}: HTTP ${d.code} 已删除`); break; }
+      last = `HTTP ${d.code || '无'} ${cleanErr(d.body).slice(0, 160)}`;
+      await sleep(1000 * attempt);
+    }
+    if (!deleted) cleanup.push(`${f.name}#${f.id}: 删除失败 ${last}`);
+  }
+  let final = [];
+  try { final = await listAttachments(rid); } catch (e) { log('[探针] 读取清理后清单失败：' + (e.message || e)); }
+  const leftoverProbe = final.filter((f) => files.some((x) => x.name === f.name));
+  const lost = before.filter((f) => !final.some((g) => g.id === f.id && g.name === f.name && Number(g.size) === Number(f.size)));
+  const unexpected = final.filter((f) => !before.some((g) => g.id === f.id) && !files.some((x) => x.name === f.name));
+  try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  log(`[探针] 并发 ${files.length}×${PROBE_SIZE_MB} MiB：墙钟 ${wall.toFixed(1)}s，合计已发送 ${totalUploaded} 字节，聚合均速 ${agg.toFixed(0)} B/s（${(agg / 1024).toFixed(1)} KiB/s）`);
+  for (const r of results) log('[探针] 每连接结果 ' + JSON.stringify(r));
+  log(`[探针] 清理记录：${cleanup.join(' | ') || '无测试附件落库（均在完成前超时/失败）'}`);
+  const ok = leftoverProbe.length === 0 && lost.length === 0 && unexpected.length === 0 && cleanup.every((x) => x.includes('已删除'));
+  log('PROBE_RESULT ' + JSON.stringify({ ok, tag: TAG, concurrency: files.length, sizeBytes: size, wallSeconds: Number(wall.toFixed(1)), totalUploaded, aggregateBps: Number(agg.toFixed(0)), created: own.map((f) => ({ id: f.id, name: f.name })), cleanup, leftoverProbe: leftoverProbe.map((f) => f.name), lostExisting: lost.map((f) => f.name), unexpected: unexpected.map((f) => f.name), results }));
+  if (!ok) fail(`探针清理/核对未通过：遗留=${leftoverProbe.map((f) => f.name).join(',') || '无'}；原有丢失=${lost.map((f) => f.name).join(',') || '无'}；意外新增=${unexpected.map((f) => f.name).join(',') || '无'}；删除记录=${cleanup.join(' | ') || '无'}`);
 }
 
 async function main() {
@@ -112,6 +300,7 @@ async function main() {
   } else {
     log('未设置 GITEE_TOKEN，dry-run 仅做公开读取与下载校验');
   }
+  if (PROBE) { await runProbe(); return; }
 
   // ── 1. 列 GitHub Release 资产并下载 SHA256SUMS ──────────────────────────────
   log(`读取 GitHub Release ${REPO}@${TAG} …`);
@@ -131,14 +320,18 @@ async function main() {
   }
   const manifestAsset = allAssets.find((a) => a.name === 'SHA256SUMS');
   if (!manifestAsset) fail('GitHub Release 资产里没有 SHA256SUMS，无法校验');
-  let targets = allAssets.slice();
+  // 与 gitee-attach.cjs 同口径：`-darwin-` 是为旧版自更新保留的一版过渡别名，不进 Gitee。
+  const eligibleAssets = allAssets.filter((a) => !/-darwin-/.test(a.name));
+  let targets = eligibleAssets.slice();
   if (ONLY.length) {
-    const unknown = ONLY.filter((n) => !allAssets.some((a) => a.name === n));
+    const unknown = ONLY.filter((n) => !eligibleAssets.some((a) => a.name === n) && !allAssets.some((a) => a.name === n));
     if (unknown.length) fail(`ONLY 指定的附件不在 GitHub Release 资产里：${unknown.join(', ')}`);
-    targets = allAssets.filter((a) => ONLY.includes(a.name));
+    const darwinOnly = ONLY.filter((n) => /-darwin-/.test(n));
+    if (darwinOnly.length) fail(`ONLY 指定了不进 Gitee 的 darwin 过渡别名：${darwinOnly.join(', ')}（目标口径为非 darwin 产物 + SHA256SUMS）`);
+    targets = eligibleAssets.filter((a) => ONLY.includes(a.name));
     if (!targets.some((a) => a.name === 'SHA256SUMS')) targets.unshift(manifestAsset);
   }
-  log(`GitHub 资产 ${allAssets.length} 个；本次目标 ${targets.length} 个（${targets.map((a) => a.name).join(', ')}）`);
+  log(`GitHub 资产 ${allAssets.length} 个（其中 ${allAssets.length - eligibleAssets.length} 个 darwin 过渡别名不进 Gitee）；本次目标 ${targets.length} 个（${targets.map((a) => a.name).join(', ')}）`);
 
   fs.mkdirSync(DL_DIR, { recursive: true });
   async function ensureDownloaded(asset) {
@@ -198,16 +391,7 @@ async function main() {
   }
   const rid = gRel.json.id;
   log(`Gitee 发行版 ${TAG}：id=${rid}`);
-  async function listGiteeAttachments() {
-    let lastErr = '';
-    for (let i = 1; i <= 3; i++) {
-      const r = giteeGet(`/releases/${rid}/attach_files`);
-      if (r.code === 200 && Array.isArray(r.json)) return r.json;
-      lastErr = `HTTP ${r.code || '无'}${r.stderr ? ' ' + cleanErr(r.stderr).slice(0, 160) : ''}${r.code !== 200 ? ' body=' + cleanErr(r.body).slice(0, 200) : ''}`;
-      await sleep(1500 * i);
-    }
-    fail(`读取 Gitee 发行版附件列表失败：${lastErr}`);
-  }
+  const listGiteeAttachments = () => listAttachments(rid);
   const before = await listGiteeAttachments();
   log(`Gitee 现有附件 ${before.length} 个（只读核对，不删任何已有附件）`);
   for (const f of before) log(`  已有：${f.name}  ${f.size} 字节  #${f.id}`);
@@ -229,35 +413,24 @@ async function main() {
   }
   if (!TOKEN) fail('缺 GITEE_TOKEN，无法上传');
 
-  // ── 4. 补传缺失附件（SHA256SUMS 先传，便于立刻验证令牌/接口；其余按清单顺序）────────
+  // ── 4. 补传缺失附件（可并发；SHA256SUMS 优先，其余按 GitHub 资产顺序）──────────────
   if (missing.length) {
     const ordered = missing.filter((a) => a.name === 'SHA256SUMS').concat(missing.filter((a) => a.name !== 'SHA256SUMS'));
     const failures = [];
-    for (let i = 0; i < ordered.length; i++) {
-      const a = ordered[i];
+    let finishedCount = 0;
+    async function uploadAsset(a, orderNo) {
       const p = path.join(DL_DIR, a.name);
-      const respFile = path.join(DL_DIR, `.upload-response-${process.pid}.json`);
       let ok = false;
       let lastErr = '';
-      log(`== 上传 ${i + 1}/${ordered.length}：${a.name}（${(a.size / 1048576).toFixed(1)} MiB）==`);
+      log(`== [${orderNo}/${ordered.length}] 开始上传 ${a.name}（${(a.size / 1048576).toFixed(1)} MiB）==`);
       for (let attempt = 1; attempt <= ATTEMPTS && !ok; attempt++) {
-        try { fs.unlinkSync(respFile); } catch { /* ignore */ }
-        const uArgs = ['--noproxy', '*', '-H', `Authorization: Bearer ${TOKEN}`, '-H', 'Expect:',
-          '--connect-timeout', '30', '--max-time', String(MAX_TIME),
-          '--speed-limit', String(SPEED_LIMIT), '--speed-time', String(SPEED_TIME),
-          '-F', `file=@${p}`, '-o', respFile, '-w', '%{http_code} %{size_upload} %{time_total} %{speed_upload}',
-          `${GITEE_API}/releases/${rid}/attach_files`];
-        const t0 = Date.now();
-        const r = runCurl(uArgs, { timeout: (MAX_TIME + 90) * 1000 });
-        const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
-        let http = 0, uploaded = '?', speed = '?';
-        const parts = cleanErr(r.stdout).split(' ');
-        if (parts.length >= 4) { http = Number.parseInt(parts[0], 10) || 0; uploaded = parts[1]; speed = parts[3]; }
-        let snippet = '';
-        try { snippet = cleanErr(fs.readFileSync(respFile, 'utf8')).slice(0, 260); } catch { /* ignore */ }
-        try { fs.unlinkSync(respFile); } catch { /* ignore */ }
-        if (r.status === 0 && http >= 200 && http < 300) {
-          // API 返回 2xx 后再列一次附件确认真正落库（名字 + 大小）
+        if (attempt > 1) log(`== [${orderNo}/${ordered.length}] 重试 ${attempt}/${ATTEMPTS}：${a.name} ==`);
+        const r = await uploadOnce(p, rid);
+        const elapsed = Number(r.elapsed).toFixed(1);
+        const uploadedMiB = (r.uploaded / 1048576).toFixed(2);
+        const snippet = cleanErr(r.body || '').slice(0, 260);
+        if (r.status === 0 && r.http >= 200 && r.http < 300) {
+          // HTTP 2xx 后再列附件确认真正落库（名字 + 大小）
           let found = null;
           for (let k = 0; k < 3 && !found; k++) {
             await sleep(k === 0 ? 800 : 2000);
@@ -266,14 +439,14 @@ async function main() {
           }
           if (found) {
             ok = true;
-            log(`✓ 已上传 ${a.name}（${found.size} 字节，Gitee 附件 id=${found.id}，HTTP ${http}，用时 ${elapsed}s，${speed} B/s）`);
+            log(`✓ 已上传 ${a.name}（${found.size} 字节，Gitee 附件 id=${found.id}，HTTP ${r.http}，用时 ${elapsed}s，均速 ${(r.uploaded / 1024 / Math.max(r.elapsed, 0.001)).toFixed(1)} KiB/s）`);
             break;
           }
-          lastErr = `HTTP ${http} 但附件清单未确认到同名同大小条目（响应：${snippet}）`;
+          lastErr = `HTTP ${r.http} 但附件清单未确认到同名同大小条目（响应：${snippet}）`;
         } else {
-          lastErr = `curl=${r.status} HTTP ${http || '无'} 已传字节=${uploaded} 用时=${elapsed}s${r.stderr ? ' stderr=' + cleanErr(r.stderr).slice(0, 200) : ''}${snippet ? ' 响应=' + snippet : ''}`;
+          lastErr = `status=${r.status} HTTP ${r.http || '无'} 已发送=${uploadedMiB}MiB(${r.uploaded}字节) 用时=${elapsed}s${r.error ? ' error=' + cleanErr(r.error).slice(0, 200) : ''}${snippet ? ' 响应=' + snippet : ''}`;
         }
-        log(`✗ 第 ${attempt}/${ATTEMPTS} 次上传未成功：${a.name}：${lastErr}`);
+        log(`✗ [${orderNo}/${ordered.length}] 第 ${attempt}/${ATTEMPTS} 次上传未成功：${a.name}：${lastErr}`);
         if (attempt < ATTEMPTS) {
           // 重试前先确认是不是服务端其实已收下（避免重复附件）；同名不同大小则中止该文件，不删除
           const now = await listGiteeAttachments();
@@ -291,11 +464,25 @@ async function main() {
           await sleep(5000 * attempt);
         }
       }
+      finishedCount++;
       if (!ok) {
         failures.push(`${a.name}：${lastErr}`);
-        log(`!! 本轮上传失败，后续文件仍会尝试：${a.name}`);
+        log(`!! [${finishedCount}/${ordered.length}] 上传失败：${a.name}`);
+      } else {
+        log(`-- 上传进度 ${finishedCount}/${ordered.length} 完成：${a.name}`);
       }
     }
+    let cursor = 0;
+    const workers = Math.min(CONCURRENCY, ordered.length);
+    const worker = async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= ordered.length) return;
+        await uploadAsset(ordered[idx], idx + 1);
+      }
+    };
+    log(`开始上传 ${ordered.length} 个缺失附件：并发 ${workers}（单文件单次上限 ${MAX_TIME}s，重试 ${ATTEMPTS} 次，低速中止 ${SPEED_LIMIT} B/s × ${SPEED_TIME}s）`);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
     if (failures.length) log(`上传失败清单（${failures.length}）：${failures.join(' | ')}`);
   }
 
