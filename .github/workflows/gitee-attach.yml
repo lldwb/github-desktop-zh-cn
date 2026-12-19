@@ -1,0 +1,74 @@
+# 补传 Gitee 发行版附件：在 GitHub 托管 runner 上借仓库自己的 secrets.GITEE_TOKEN，
+# 从 GitHub Release 下载全部上传资产 → 逐个校验大小与 SHA256SUMS → 调 Gitee API 补传到
+# 同 tag 的 Gitee 发行版 → 列最终清单核对（名字 + 大小）。
+#
+# 为什么单独一个工作流：上游 CI（build.yml）在发版时只创建 Gitee 发行版正文，附件原设计由
+# 本机的 tools/ops/gitee-attach.cjs 补传（那需要本机设置 GITEE_TOKEN，且会删旧版腾配额）。
+# 当没有本机令牌时，仓库 Actions 里的 GITEE_TOKEN secret 是唯一现成凭据；本流程把它用在
+# runner 上，不依赖本机凭据、不打印它（GitHub 也会掩码 secret）。它只做一件事：补附件。
+#
+# 安全边界：
+#   - 只手动触发（workflow_dispatch），且只在默认分支 main 上运行，避免从分支改写脚本套取 secret；
+#   - permissions 只有 contents: read，不用 PAT、不写 GitHub、不动 tag、不改 Gitee 发行版正文；
+#   - 脚本 tools/ops/gitee-attach-ci.cjs 只发 GET 与 attach_files 的 POST，**从不 DELETE/PATCH**；
+#     已存在的同名同大小附件跳过（可重跑续传），同名不同大小视为冲突并中止，不覆盖不删除；
+#   - 目标是 GitHub Release 的全部已上传资产（v1.2.0：14 个产物 + SHA256SUMS，含 darwin 过渡别名；
+#     自动生成的源码 zip/tar.gz 不在 assets 内，不会传）；
+#   - runner 出口在境外，上传 Gitee 可能很慢或失败；失败时日志只输出 HTTP 状态、已传字节与响应摘要，
+#     绝不输出令牌。脚本先传 SHA256SUMS 以最快验证令牌与接口，再逐个传产物。
+#
+# 手动触发：
+#   gh workflow run gitee-attach.yml -f tag=v1.2.0
+#   gh run list --workflow=gitee-attach.yml；gh run view <id> --log
+# 可填 dry_run=true 只下载、校验 SHA256 并列出待上传清单；only=文件名1,文件名2 仅处理子集。
+
+name: 补传 Gitee 发行版附件
+
+run-name: 补传 Gitee ${{ inputs.tag }} 附件（${{ inputs.dry_run && 'dry-run' || '上传' }}）
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'GitHub Release tag（Gitee 须已有同 tag 发行版；例：v1.2.0）'
+        required: true
+        default: 'v1.2.0'
+        type: string
+      dry_run:
+        description: '仅下载校验并核对 Gitee 现状，不上传'
+        required: false
+        default: false
+        type: boolean
+      only:
+        description: '可选：只补传这些附件名（逗号分隔；留空 = Release 全部上传资产）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-attach-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  attach:
+    name: 下载校验并补传 Gitee 附件
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330        # GitHub job 上限 6 小时；1.2 GB 顺序上传要留足余量
+    steps:
+      - uses: actions/checkout@v7
+      - name: 下载并校验 SHA256 后补传 Gitee 附件（不删任何已有附件）
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ONLY: ${{ inputs.only }}
+          GITEE_UPLOAD_ATTEMPTS: '2'
+          GITEE_UPLOAD_MAX_TIME: '900'      # 单文件单次上传上限 15 分钟；≈90 MiB 需均速 >100 KB/s，太慢就尽快失败并留日志
+          GITEE_UPLOAD_SPEED_LIMIT: '20000' # 连续 60s 低于 20 KB/s 即中止该次尝试
+          GITEE_UPLOAD_SPEED_TIME: '60'
+        run: node tools/ops/gitee-attach-ci.cjs
