@@ -1775,7 +1775,6 @@
     "renderer.js| added": " 已添加",
     "renderer.js| and ": " 与 ",
     "renderer.js| by": " ",
-    "renderer.js| changed ": " 个更改的 ",
     "renderer.js| conflicted ": " 处冲突文件",
     "renderer.js| deleted": " 已删除",
     "renderer.js| fails ": " 未通过 ",
@@ -1850,7 +1849,6 @@
     "renderer.js|dismiss": "忽略",
     "renderer.js|en-US": "zh-CN",
     "renderer.js|file has": " ",
-    "renderer.js|files": "文件",
     "renderer.js|files have": " ",
     "renderer.js|local commit": "个本地提交",
     "renderer.js|local only": "仅本地",
@@ -1898,7 +1896,8 @@
     "{{count}} weeks": "{{count}} 周",
     "{{count}} years": "{{count}} 年",
     " as determined by your": "，取决于你的",
-    "…and ": "……以及另外 "
+    "…and ": "……以及另外 ",
+    "` ${(0,jc.Z)(n)} conflicted ${s}`": "` ${(0,jc.Z)(n)} 处冲突文件`"
   },
   "windows": {},
   "macos": {
@@ -2584,7 +2583,8 @@
       "{{count}} seconds",
       "{{count}} weeks",
       "{{count}} years",
-      " as determined by your"
+      " as determined by your",
+      "` ${(0,jc.Z)(n)} conflicted ${s}`"
     ],
     "设置": [
       " (default)",
@@ -3165,7 +3165,6 @@
       "renderer.js|The \"",
       "renderer.js|You have reached your GitHub Copilot session limit.",
       "renderer.js|You have reached your GitHub Copilot usage limit.",
-      "renderer.js|files",
       "renderer.js|target branch",
       "the password for the user ",
       "to exit fullscreen",
@@ -3494,7 +3493,6 @@
       "automatically…",
       "in the ancestry path of the most recent commit in your selection.",
       "not included.",
-      "renderer.js| changed ",
       "see changes from the following "
     ],
     "贮藏": [
