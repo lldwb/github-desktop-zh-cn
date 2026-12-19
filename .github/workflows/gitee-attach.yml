@@ -26,7 +26,7 @@
 
 name: 补传 Gitee 发行版附件
 
-run-name: 补传 Gitee ${{ inputs.tag }} 附件（${{ inputs.dry_run && 'dry-run' || '上传' }}）
+run-name: 补传 Gitee ${{ inputs.tag }} 附件（${{ inputs.probe && '并发探针' || inputs.dry_run && 'dry-run' || '上传' }}）
 
 on:
   workflow_dispatch:
@@ -47,10 +47,20 @@ on:
         default: ''
         type: string
       probe:
-        description: '并发探针：临时上传 3 个 6 MiB 自建测试文件测吞吐并立即删除它们，不传产品'
+        description: '并发探针：临时上传自建测试文件测吞吐并立即删除它们，不传产品'
         required: false
         default: false
         type: boolean
+      probe_size_mb:
+        description: '并发探针每个测试文件大小（MiB，默认 6；验证完成/清理可用 1）'
+        required: false
+        default: '6'
+        type: string
+      probe_concurrency:
+        description: '并发探针并行连接数（默认 3）'
+        required: false
+        default: '3'
+        type: string
 
 permissions:
   contents: read
@@ -75,4 +85,6 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           ONLY: ${{ inputs.only }}
           PROBE: ${{ inputs.probe }}
+          GITEE_PROBE_SIZE_MB: ${{ inputs.probe_size_mb }}
+          GITEE_PROBE_CONCURRENCY: ${{ inputs.probe_concurrency }}
         run: node tools/ops/gitee-attach-ci.cjs
