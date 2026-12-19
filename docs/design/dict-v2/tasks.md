@@ -208,13 +208,13 @@
 ### 6.6 自动产出的非界面标识误入与防线（2026-12-19）
 
 **事故**：3.6.7～4.0.1 的字典里混进 10 个只命中非界面用途的键，逐键根因（官方 Windows 产物逐处核实）：
-- `description` / `formatting` / `archived` / `difference` / `accessibility` / `notifications` / `renderer.js|Abort`：3.6.7 自动产出时，源码 JSX 文本（`Description`、`Formatting`、`Archived`…）经 `normalize()` 忽略大小写归一后，把产物里同桶的小写内部标识一并标成 `jsx:true` 送 AI（`Abort` 是 3.6.5 遗留历史键，v1.0.0 已决定删、3.6.7 起被历史并集继承复活）；3.6.0/3.6.4 后来回填时又从历史并集继承到这些小写键。
+- `description` / `formatting` / `archived` / `difference` / `accessibility` / `notifications`：**首见于 3.6.6 的 overwrite 自动重跑 `5100283`**——源码 JSX 文本（`Description`、`Formatting`、`Archived`…）经 `normalize()` 忽略大小写归一后，把产物里同桶的小写内部标识一并标成 `jsx:true` 送 AI 新增；随后 3.6.7（`e9e7146`）及以后版本从历史并集精确继承。3.6.0/3.6.4 回填时同样继承到这些小写键，其中 `endpoint` 另经历史键 `Endpoint` 的大小写兜底产生。`renderer.js|Abort` 是 3.6.5 遗留历史键，v1.0.0 的回退清理后，3.6.7 起被历史并集继承复活。
 - `enterprise`（4.0.0/4.0.1）：① 继承侧——历史 UI 键 `Enterprise` 在 4.0.0 产物无精确形态，旧 `resolveIn` 的大小写兜底只拦「不足 8 字符」所以把它兜到 9 处内部逻辑用的 `enterprise` 上，译成「企业版」。
 - `accounts`（4.0.0/4.0.1）：② 候选侧——源码 JSX 文本 `Accounts` 归一化后误配产物里 2 处内部标识 `accounts`（`getTabId` 的 DOM id 片段与筛选分组 identifier），当新增文案送 AI 译成「账户」；同文件的大写 `Accounts` 才是真 UI 文案、走历史精确继承。
 
 **防线**（`scripts/dict/dict-auto.js`、`scripts/cmd/scan.js`）：
-1. `resolveIn`：大小写兜底只对含空白的多词文案开放，单 token 键只认精确形态。实测 3.7.2/4.0.0/4.0.1 三版产物上全部 202～203 条需要兜底的历史键里，唯一被拦下的单 token 就是 `Enterprise`→`enterprise`，多词变体不受影响；单 token 的精确形态（`changes`/`not`/`would`/`rebasing` 等合法小写 UI 键）照常继承。
-2. `scan.collectCandidates`：只有与源 JSX 文本大小写相容的产物形态才标 `jsx:true`——源码含大写字母时，全小写的产物形态不是它的显示形态（sentenceCase 不会把首字母大写压成小写）。实测三版 JSX 候选 159/161/161 → 149/151/151，被摘掉 `jsx` 标记的正是 `accounts`/`description`/`difference`/`formatting`/`archived`/`notifications`/`accessibility`/`github.com`/`default branch`/`anthropic`/`unreachable` 这类小写标识；合法 JSX 候选无一误伤。
+1. `resolveIn`：大小写兜底只对含空白的多词文案开放，单 token 键只认精确形态。实测 3.7.2/4.0.0/4.0.1 三版产物上全部 202/202/203 条需要兜底的历史键里，新守卫每版只拦下 `Enterprise`→`enterprise` 这 1 条单 token（独立复算 13 个产物：3.6.0/3.6.4 回填场景的同类是 `Endpoint`→`endpoint`，每版至多 1 条），其余 199～202 条多词变体全保留；单 token 的精确形态（`changes`/`not`/`would`/`rebasing` 等合法小写 UI 键）照常继承。
+2. `scan.collectCandidates`：只有与源 JSX 文本大小写相容的产物形态才标 `jsx:true`——源码含大写字母时，全小写的产物形态不是它的显示形态（sentenceCase 不会把首字母大写压成小写）。实测三版 JSX 候选 159/161/161 → 149/151/151，每版被摘掉 `jsx` 的 10 条形态：6～7 条是内部标识（`accounts`/`description`/`difference`/`formatting`/`archived`/`notifications`/`accessibility`）、`github.com`/`anthropic` 是品牌域名（本就原样返回），另 2 条小写 UI 片段 ` unreachable `/`default branch` 历史字典已收录（`jsx` 标记只影响自动新增候选，不丢已有译文）；未来同类新片段按「宁可留英文」保守取舍，由人工从 scan 报告补。首字母大写/混合大小写的正常 JSX 候选不受影响。
 3. `buildCandidates`：全小写裸标识符形态（无空白、全小写、仅 `[A-Za-z0-9_$./-]`）即便带 `jsx:true` 也不进 AI 待译队列；含空格的全小写片段、首字母大写的单词、整模板候选不受影响。
 
 **清理**：旧版 3.6.0 / 3.6.4 / 3.6.5 / 3.6.6 / 3.6.7～3.6.11 / 3.7.1 的残留经逐版官方产物核实后经 `dict-edit remove` 清除（明细见 `tmp/leftovers-report.md`，取证在 `tmp/leftovers/`；不计入仓库跟踪文件）。回归用例在 `test/dict/dict-auto.test.js`、`test/cmd/scan-candidates.test.js`。

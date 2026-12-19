@@ -239,10 +239,12 @@ function withInjectedLiterals(idx, darwinOrLabels) {
 // 产物里单 token 的小写形态几乎都是代码标识符而非文案：`cut`/`find`/`paste`/`redo` 是 Electron
 // 菜单 role 值、`install` 是 Git LFS 子命令参数、`options` 是属性描述符键名、`enterprise` 是
 // 4.0.0 里新增的分组/认证标识（实测 9 处全为内部逻辑）——照兜底会把这些标识替换成中文、破坏功能。
-// 旧守卫按「不足 8 字符」拦短键，`enterprise`/`description`/`formatting` 这类长词的兜底仍然漏过
-// （4.0.0/4.0.1 的 `Enterprise`→`enterprise` 就是这样被继承成「企业版」写进字典的）。实测
-// 3.7.2/4.0.0/4.0.1 三版产物上，全部 202～203 条需要大小写兜底的历史键里唯一不需要兜底的
-// 单 token 条目正是 `Enterprise`→`enterprise`，其余都是多词文案（Copy file path → Copy File Path）；
+// 旧守卫按「不足 8 字符」拦短键，长度 ≥8 的单 token 仍会被兜底命中：4.0.0/4.0.1 的
+// `Enterprise`→`enterprise` 就是这样被继承成「企业版」写进字典的（更早 3.6.0/3.6.4 回填时
+// `Endpoint`→`endpoint` 也经同一路径进入字典）。实测 3.7.2/4.0.0/4.0.1 三版产物上全部
+// 202/202/203 条需要大小写兜底的历史键里，唯一被新守卫拦下的单 token 条目正是
+// `Enterprise`→`enterprise`，其余 199～202 条都是多词文案（Copy file path → Copy File Path）
+// 且全部保留；
 // 单 token 的书写变体（如 `GitHub.com` vs `github.com`）属域名/标识符，宁可留英文也不猜。
 function resolveIn(idx, key) {
   const { file, key: bare } = common.splitScopedKey(key);

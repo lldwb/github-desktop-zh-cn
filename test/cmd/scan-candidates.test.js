@@ -3,7 +3,7 @@
 // 为什么值得单测：scan 用 normalize()（忽略大小写 + 折叠空白）把源码 JSX 文本与产物字面量对齐。
 // 归一化桶里既可能有真正的显示形态（Accounts / Description），也可能有同桶的小写内部标识
 // （accounts / description）。此前桶里所有形态一并标 jsx:true，自动产出把内部标识当新增文案
-// 送 AI 翻译——4.0.0 的 `accounts`→「账户」、3.6.7 的 description/difference/formatting/
+// 送 AI 翻译——4.0.0 的 `accounts`→「账户」、3.6.6 那次 overwrite 重跑的 description/difference/formatting/
 // notifications/accessibility/archived 都由此进入字典。夹具是现造的最小产物目录（不联网）。
 'use strict';
 const test = require('node:test');
