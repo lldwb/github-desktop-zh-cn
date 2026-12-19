@@ -23,10 +23,15 @@
 //   DRY_RUN=true          可选，只下载、校验 SHA256、核对 Gitee 现状并列出待上传清单，不写 Gitee
 //   ONLY=name1,name2      可选，只处理这些附件（SHA256SUMS 清单仍会下载用于校验）
 //   PROBE=true            可选，跑并发探针（自建测试附件测完即删；忽略 ONLY/DRY_RUN）
+//   HANDOVER_FROM=v1.1.3  可选，先做配额交接：按严格白名单校验并删除该旧发行版的 11 个附件
+//                         （要求 GitHub 同 tag 有同名同大小资产可回传；目标发行版当前只允许已有 SHA256SUMS），
+//                         DRY_RUN=true 时只预检并打印 HANDOVER_PLAN 不删除；默认补传路径本身仍不删任何附件
 //   GITEE_ATTACH_DIR      可选，下载缓存目录（默认系统临时目录）；本地复用已下载文件时指定
 //   GITEE_UPLOAD_CONCURRENCY / GITEE_UPLOAD_ATTEMPTS / GITEE_UPLOAD_MAX_TIME /
 //   GITEE_UPLOAD_SPEED_LIMIT / GITEE_UPLOAD_SPEED_TIME / GITEE_UPLOAD_PROGRESS_MS
 //                         可选，并发数 / 重试次数 / 单次最长秒数 / 低速中止阈值 / 进度间隔；一般不用改
+//                         （补传默认并发 14、单次最长 14400s=4h、重试 2 次、低速<1000B/s 持续 120s 中止、
+//                          每 60000ms 打一条实时进度；探针默认 3 连接×6MiB/180s/15s 进度）
 //   GITEE_PROBE_CONCURRENCY / GITEE_PROBE_SIZE_MB  可选，探针并发数（默认 3）与单文件 MiB（默认 6）
 // 退出码：0 = 附件齐且核对通过（或 dry-run / 探针成功）；1 = 失败。
 'use strict';
@@ -45,12 +50,28 @@ const TOKEN = process.env.GITEE_TOKEN || '';
 const GH_TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
 const DRY_RUN = /^(1|true|yes)$/i.test(process.env.DRY_RUN || '');
 const PROBE = /^(1|true|yes)$/i.test(process.env.PROBE || '');
+const HANDOVER_FROM = String(process.env.HANDOVER_FROM || '').trim();
+// 配额交接严格白名单：2026-12-19 实测 Gitee v1.1.3 的 11 个附件（10 非 darwin 产物 + SHA256SUMS）。
+// 只允许删除这里列出的旧附件；源码包由 Gitee 自动生成，不在 attach_files 里、永远不会被本脚本触碰。
+const HANDOVER_V113_ALLOWLIST = new Set([
+  'github-desktop-zh-cn-cli-v1.1.3-linux-x64.bin',
+  'github-desktop-zh-cn-cli-v1.1.3-macos-arm64.bin',
+  'github-desktop-zh-cn-cli-v1.1.3-macos-x64.bin',
+  'github-desktop-zh-cn-cli-v1.1.3-win32-x64.exe',
+  'github-desktop-zh-cn-gui-v1.1.3-linux-amd64.deb',
+  'github-desktop-zh-cn-gui-v1.1.3-linux-x86_64.AppImage',
+  'github-desktop-zh-cn-gui-v1.1.3-macos-arm64.dmg',
+  'github-desktop-zh-cn-gui-v1.1.3-macos-x64.dmg',
+  'github-desktop-zh-cn-gui-v1.1.3-win32-x64-setup.exe',
+  'github-desktop-zh-cn-gui-v1.1.3-win32-x64.7z',
+  'SHA256SUMS',
+]);
 const ONLY = String(process.env.ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const DL_DIR = process.env.GITEE_ATTACH_DIR || path.join(os.tmpdir(), `gitee-attach-${TAG}`);
 // GitHub 托管 runner 到 Gitee 上传大文件很慢（实测单连接 ~11KB/s）：默认值按「多连接并行 + 长跑」设置；
 // 本机/小文件可自行调小；PROBE 模式下用短超时与更密的进度日志量测吞吐。
 const ATTEMPTS = positiveInt('GITEE_UPLOAD_ATTEMPTS', PROBE ? 1 : 2);
-const MAX_TIME = positiveInt('GITEE_UPLOAD_MAX_TIME', PROBE ? 180 : 10800);
+const MAX_TIME = positiveInt('GITEE_UPLOAD_MAX_TIME', PROBE ? 180 : 14400);
 const SPEED_LIMIT = positiveInt('GITEE_UPLOAD_SPEED_LIMIT', PROBE ? 1 : 1000);
 const SPEED_TIME = positiveInt('GITEE_UPLOAD_SPEED_TIME', PROBE ? 180 : 120);
 const CONCURRENCY = positiveInt('GITEE_UPLOAD_CONCURRENCY', PROBE ? 3 : 14);
@@ -118,6 +139,16 @@ async function listAttachments(rid) {
     await sleep(1500 * i);
   }
   throw new Error(`读取 Gitee 发行版附件列表失败：${lastErr}`);
+}
+
+function getGithubRelease(tag) {
+  const args = ['-f', '--connect-timeout', '30', '-m', '120', '-H', 'Accept: application/vnd.github+json',
+    '-H', 'X-GitHub-Api-Version: 2022-11-28'];
+  if (GH_TOKEN) args.push('-H', `Authorization: Bearer ${GH_TOKEN}`);
+  args.push(`https://api.github.com/repos/${REPO}/releases/tags/${encodeURIComponent(tag)}`);
+  const r = runCurl(args, { timeout: 150000 });
+  if (r.status !== 0) throw new Error(`读 GitHub Release ${tag} 失败（curl ${r.status}）：${cleanErr(r.stderr).slice(0, 300)}`);
+  try { return JSON.parse(r.stdout); } catch { throw new Error(`GitHub Release ${tag} 响应不是 JSON`); }
 }
 
 function sha256File(file) {
@@ -281,6 +312,88 @@ async function runProbe() {
   if (!ok) fail(`探针清理/核对未通过：遗留=${leftoverProbe.map((f) => f.name).join(',') || '无'}；原有丢失=${lost.map((f) => f.name).join(',') || '无'}；意外新增=${unexpected.map((f) => f.name).join(',') || '无'}；删除记录=${cleanup.join(' | ') || '无'}`);
 }
 
+// 配额交接：仅在显式 HANDOVER_FROM=v1.1.3 且非 DRY_RUN 时删除旧版白名单附件；默认补传路径不碰删除。
+async function runHandover() {
+  if (!TOKEN) fail('HANDOVER_FROM 需要 GITEE_TOKEN');
+  if (HANDOVER_FROM !== 'v1.1.3') fail(`HANDOVER_FROM 仅支持已核对白名单的 v1.1.3（收到 ${HANDOVER_FROM}）`);
+  log(`配额交接预检：旧版 ${HANDOVER_FROM} → 目标 ${TAG}`);
+  const oldRel = giteeGet(`/releases/tags/${encodeURIComponent(HANDOVER_FROM)}`);
+  if (oldRel.code !== 200 || !oldRel.json || typeof oldRel.json !== 'object' || !oldRel.json.id) fail(`Gitee 上找不到旧版 ${HANDOVER_FROM} 的发行版（HTTP ${oldRel.code || '无'}）`);
+  const targetRel = giteeGet(`/releases/tags/${encodeURIComponent(TAG)}`);
+  if (targetRel.code !== 200 || !targetRel.json || typeof targetRel.json !== 'object' || !targetRel.json.id) fail(`Gitee 上找不到目标 ${TAG} 的发行版（HTTP ${targetRel.code || '无'}）`);
+  const oldRid = oldRel.json.id;
+  const targetRid = targetRel.json.id;
+  const oldBefore = await listAttachments(oldRid);
+  const targetBefore = await listAttachments(targetRid);
+  const bodyHash = (rel) => rel && typeof rel.body === 'string' && rel.body ? crypto.createHash('sha256').update(rel.body).digest('hex') : null;
+  const oldBodyBefore = bodyHash(oldRel.json);
+  log(`旧版 ${HANDOVER_FROM}（id=${oldRid}）当前附件 ${oldBefore.length} 个；目标 ${TAG}（id=${targetRid}）当前附件 ${targetBefore.length} 个：${targetBefore.map((f) => `${f.name}#${f.id}`).join(', ') || '无'}`);
+  if (!oldBefore.length) {
+    log(`旧版 ${HANDOVER_FROM} 已无附件，配额交接已完成（幂等跳过）`);
+    return { alreadyDone: true };
+  }
+  // 严格白名单：旧版只允许删除预登记的 11 个名字
+  const invalidOld = oldBefore.filter((f) => !HANDOVER_V113_ALLOWLIST.has(f.name));
+  if (invalidOld.length) fail(`旧版 ${HANDOVER_FROM} 存在白名单之外的附件，拒绝删除：${invalidOld.map((f) => `${f.name}#${f.id}`).join(', ')}`);
+  // 目标发行版只允许已有本次目标 SHA256SUMS；不得有探针残留或其它意外附件
+  const unexpectedTarget = targetBefore.filter((f) => f.name !== 'SHA256SUMS' || Number(f.size) !== 1595);
+  if (unexpectedTarget.length) fail(`目标 ${TAG} 当前存在非预期附件，拒绝交接（只允许 SHA256SUMS 1595 字节）：${unexpectedTarget.map((f) => `${f.name}#${f.id}(${f.size})`).join(', ')}`);
+  // 删除前确认 GitHub 旧 Release 仍保留同名同大小资产（日后可回传）
+  const ghOld = getGithubRelease(HANDOVER_FROM);
+  const ghAssets = (ghOld.assets || []).filter((a) => a && a.state === 'uploaded');
+  const unbacked = oldBefore.filter((f) => {
+    const a = ghAssets.find((x) => x.name === f.name);
+    return !a || Number(a.size) !== Number(f.size);
+  });
+  if (unbacked.length) fail(`GitHub Release ${HANDOVER_FROM} 没有同名同大小资产可回传，拒绝删除：${unbacked.map((f) => `${f.name}(${f.size})`).join(', ')}`);
+  const plan = {
+    snapshotAt: new Date().toISOString(), fromTag: HANDOVER_FROM, fromReleaseId: oldRid, targetTag: TAG, targetReleaseId: targetRid,
+    allowlist: [...HANDOVER_V113_ALLOWLIST], fromSourceAssets: (oldRel.json.assets || []).map((a) => a && a.name).filter(Boolean),
+    oldAttachments: oldBefore, targetAttachmentsBefore: targetBefore, githubBackupVerified: true, githubAssetCount: ghAssets.length,
+  };
+  log('HANDOVER_PLAN ' + JSON.stringify(plan));
+  log(`交接前核对通过：旧版 ${oldBefore.length} 个附件全部在白名单内，且 GitHub ${HANDOVER_FROM} 有同名同大小资产可回传`);
+  if (DRY_RUN) { log('DRY_RUN=true：配额交接只预检不删除，退出上传/删除路径'); return { dryRun: true, plan }; }
+  if (oldBefore.length !== HANDOVER_V113_ALLOWLIST.size) log(`注意：旧版当前剩 ${oldBefore.length}/${HANDOVER_V113_ALLOWLIST.size} 个附件（视为幂等续删）`);
+  const results = [];
+  for (const f of oldBefore) {
+    let deleted = false; let last = ''; let code = 0;
+    for (let attempt = 1; attempt <= 3 && !deleted; attempt++) {
+      const d = giteeDelete(`/releases/${oldRid}/attach_files/${f.id}`);
+      code = d.code; last = `HTTP ${d.code || '无'} ${cleanErr(d.body).slice(0, 160)}`;
+      if (d.code >= 200 && d.code < 300) {
+        deleted = true;
+        results.push({ id: f.id, name: f.name, size: f.size, http: d.code, deleted: true });
+        log(`HANDOVER_DELETE #${f.id} ${f.name}（${f.size} 字节）→ HTTP ${d.code} 已删除`);
+        break;
+      }
+      log(`HANDOVER_DELETE_RETRY #${f.id} ${f.name} attempt=${attempt} ${last}`);
+      await sleep(1000 * attempt);
+    }
+    if (!deleted) {
+      results.push({ id: f.id, name: f.name, size: f.size, http: code, deleted: false, error: last });
+      log(`HANDOVER_DELETE_FAILED #${f.id} ${f.name} → ${last}`);
+    }
+  }
+  const oldAfter = await listAttachments(oldRid);
+  const targetAfter = await listAttachments(targetRid);
+  const oldRelAfter = giteeGet(`/releases/tags/${encodeURIComponent(HANDOVER_FROM)}`);
+  const oldBodyAfter = oldRelAfter.json ? bodyHash(oldRelAfter.json) : null;
+  const summary = {
+    fromTag: HANDOVER_FROM, fromReleaseId: oldRid, targetTag: TAG, targetReleaseId: targetRid,
+    oldAttachmentCountBefore: oldBefore.length, oldAttachmentCountAfter: oldAfter.length,
+    deletedCount: results.filter((r) => r.deleted).length, failed: results.filter((r) => !r.deleted),
+    oldReleaseStillExists: oldRelAfter.code === 200 && !!oldRelAfter.json, oldReleaseBodyUnchanged: oldBodyBefore !== null && oldBodyBefore === oldBodyAfter,
+    oldReleaseBodySha256: oldBodyAfter, fromSourceAssetsAfter: (oldRelAfter.json && oldRelAfter.json.assets || []).map((a) => a && a.name).filter(Boolean),
+    remainingOldAttachments: oldAfter.map((f) => `${f.name}#${f.id}`), targetAttachmentsAfter: targetAfter.map((f) => f.name), results,
+  };
+  log('HANDOVER_RESULT ' + JSON.stringify(summary));
+  if (results.some((r) => !r.deleted) || oldAfter.length) fail(`配额交接未完成：旧版仍剩 ${oldAfter.length} 个附件；失败 ${results.filter((r) => !r.deleted).length} 个`);
+  if (!oldRelAfter.json || oldBodyBefore !== oldBodyAfter) fail('配额交接后旧版发行版状态异常（不存在或正文被改动），终止后续上传');
+  log(`配额交接完成：v1.1.3 旧附件 ${oldBefore.length}→0，Release 正文未变、源码包保留；继续补传 ${TAG}`);
+  return { done: true };
+}
+
 async function main() {
   // ── 0. 令牌与 Gitee 连通性预检 ────────────────────────────────────────────────
   if (TOKEN) {
@@ -301,6 +414,10 @@ async function main() {
     log('未设置 GITEE_TOKEN，dry-run 仅做公开读取与下载校验');
   }
   if (PROBE) { await runProbe(); return; }
+  if (HANDOVER_FROM) {
+    await runHandover();
+    if (DRY_RUN) return;
+  }
 
   // ── 1. 列 GitHub Release 资产并下载 SHA256SUMS ──────────────────────────────
   log(`读取 GitHub Release ${REPO}@${TAG} …`);
