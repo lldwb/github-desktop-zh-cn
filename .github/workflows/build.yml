@@ -431,12 +431,6 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 45        # 上传卡死时的兜底：附件传完只需几分钟，超过这个数多半是传输卡住了
-    env:
-      # darwin→macos 平台词的过渡开关：v1.1.2 及更早装出去的工具只匹配 -darwin- 词，
-      # 本次 Release 的 mac 附件要多挂一份 darwin 名的拷贝（SHA256SUMS 里双名字各一行）。
-      # **下一版发版时把它改成 'false'**（附件翻倍 ~200 MB，只过渡一版），届时
-      # scripts/update.js 的 darwin 兜底保留、这个复制步骤与开关一并删除。
-      TRANSITION_DARWIN_ALIASES: 'true'
     permissions:
       contents: write         # 附件传输走内置 token（PAT 传附件实测卡死）；Release 本身仍由 RELEASE_TOKEN 创建
     steps:
@@ -445,15 +439,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: 生成 darwin 过渡附件（仅本次）
-        if: env.TRANSITION_DARWIN_ALIASES == 'true'
-        working-directory: dist
-        run: |
-          for f in *-macos-*; do
-            [ -e "$f" ] || continue
-            cp "$f" "${f/-macos-/-darwin-}"
-            echo "过渡附件：$f -> ${f/-macos-/-darwin-}"
-          done
+      # darwin→macos 平台词过渡（v1.1.3～v1.2.0）：v1.2.0 的 Release 已带上 4 个 darwin 过渡别名，
+      # 让 ≤v1.1.2 的老客户端能更新到 v1.2.0。按既定口径「只过渡一版」，自下一版起不再生成
+      # darwin 别名（原 TRANSITION_DARWIN_ALIASES 开关与复制步骤已删除，Release 只挂 macos 名）。
+      # scripts/update.js 的 darwin 兜底保留给还没升到 v1.2.0 的老客户端，不随这次删除。
       - name: 生成 SHA256 校验和
         working-directory: dist
         run: sha256sum github-desktop-zh-cn-* > SHA256SUMS
