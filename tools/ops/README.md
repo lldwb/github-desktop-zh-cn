@@ -17,6 +17,15 @@ CI / Release 运维探针：**匿名 API 只读、零依赖、自包含**，仓�
 | `wf-lint.cjs` | workflow 体检：`run:` 块逐个 `bash -n` + YAML 禁忌（制表符 / 缩进非 2 的倍数）+ 步骤结构 | `node tools/ops/wf-lint.cjs [workflow 文件名]`（缺省 repair-release.yml） |
 | `check-replaceable.cjs` | 判定某处文案可否替换：打出每处出现的上下文（前 80 / 后 40 字符），并标出查表 / 比较 / 模块导出名 / switch 分支等高危上下文 | `node tools/ops/check-replaceable.cjs <文案> [--path tmp/backup/<版本>]` |
 
+## 写操作工具（不是只读探针，需要 `GITEE_TOKEN`）
+
+下面两个会写 Gitee 发行版附件，只在发版后补传或手动修复时运行；`GITEE_TOKEN` 只走环境变量，别写进仓库/日志/命令行历史。
+
+| 工具 | 用途 | 跑法 |
+|------|------|------|
+| `gitee-attach.cjs` | 本机直连 Gitee 的发版后补传：下载 GitHub 附件并按 SHA256SUMS 校验 → 配额交接（删其它发行版的附件、旧版正文补 GitHub 链接）→ 按名字+大小补传（排除 `-darwin-` 过渡别名）→ 列最终清单 | `GITEE_TOKEN=… node tools/ops/gitee-attach.cjs <tag>` |
+| `gitee-attach-ci.cjs` | 给 `.github/workflows/gitee-attach.yml`（`workflow_dispatch`）用的 GitHub 托管 runner 版本：Node 内置 https 并发流式上传（默认并发 14、单次上限 4h、每 60s 进度），只补缺、不覆盖同名不同大小；默认只传 GitHub Release 资产去掉 `-darwin-` 过渡别名后的产物 + SHA256SUMS。`HANDOVER_FROM=v1.1.3` 时按白名单先删旧版 11 个附件做配额交接（删除前核对 GitHub 同名同大小备份、记录逐条响应，`DRY_RUN=true` 只预检）；`PROBE=true` 自建测试附件测并发吞吐后立即删除（只删自己创建的精确名字/ID）；runner 出口很慢，整趟可能数小时 | Actions：`gh workflow run gitee-attach.yml -f tag=v1.2.0 [-f dry_run=true] [-f probe=true] [-f handover_from=v1.1.3]`；本地：`TAG=<tag> GITEE_TOKEN=… node tools/ops/gitee-attach-ci.cjs` |
+
 ## 约定
 
 - 新增探针同样写**匿名可读**（公开仓库无需认证）；需写权限的查询写 `::error::` 或 README 里注明。
