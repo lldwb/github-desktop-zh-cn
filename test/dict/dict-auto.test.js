@@ -39,21 +39,39 @@ test('resolveIn：多词文案允许大小写兜底（官方只改了大小写�
   assert.strictEqual(r.text, 'Copy File Path');
 });
 
-test('resolveIn：无空格且不足 8 字符的单形态短键不做兜底', () => {
-  // 这些词在产物里几乎都是代码标识符：Electron 菜单的 role 值（role:"cut"）、
-  // Git LFS 子命令参数（["lfs","install"]）、属性描述符键名（{key:"options"}）。
-  // 兜底会把它们替换成中文，直接破坏功能（实测 3.6.7 产物取证）。
-  const idx = index(['cut', 'find', 'paste', 'redo', 'install', 'options']);
-  for (const k of ['Cut', 'Find', 'Paste', 'Redo', 'Install', 'Options']) {
+test('resolveIn：单形态键一律不做大小写兜底（与长度无关），精确形态照常命中', () => {
+  // 产物里单 token 的小写形态几乎都是代码标识符：Electron 菜单的 role 值（role:"cut"）、
+  // Git LFS 子命令参数（["lfs","install"]）、属性描述符键名（{key:"options"}）、
+  // 4.0.0 的内部分组/认证标识（enterprise 9 处全为逻辑）、CSS 类名与属性键（description 等）。
+  // 旧守卫只拦「不足 8 字符」，enterprise/description/formatting 这类长词仍会兜底命中。
+  const idx = index([
+    'cut', 'find', 'paste', 'redo', 'install', 'options',
+    'enterprise', 'accounts', 'description', 'formatting', 'archived',
+  ]);
+  for (const k of ['Cut', 'Find', 'Paste', 'Redo', 'Install', 'Options',
+    'Enterprise', 'Accounts', 'Description', 'Formatting', 'Archived']) {
     assert.strictEqual(dictAuto.resolveIn(idx, k), null, `${k} 不该兜底命中 ${k.toLowerCase()}`);
+  }
+  // 作用域键同样只认精确形态
+  assert.strictEqual(dictAuto.resolveIn(idx, 'renderer.js|Enterprise'), null);
+  assert.strictEqual(dictAuto.resolveIn(idx, 'renderer.js|description'), null);
+
+  // 不做兜底不等于不认它——精确形态（大小写敏感）照常命中，已存在的合法小写键继承不受影响
+  const exactIdx = index(['Cut', 'Options', 'Enterprise', 'accounts', 'changes', 'not', 'would']);
+  assert.strictEqual(dictAuto.resolveIn(exactIdx, 'Cut').text, 'Cut');
+  assert.strictEqual(dictAuto.resolveIn(exactIdx, 'Options').text, 'Options');
+  assert.strictEqual(dictAuto.resolveIn(exactIdx, 'Enterprise').text, 'Enterprise');
+  for (const k of ['accounts', 'changes', 'not', 'would']) {
+    assert.strictEqual(dictAuto.resolveIn(exactIdx, k).text, k, `精确小写键 ${k} 应照常命中`);
   }
 });
 
-test('resolveIn：单形态短键的精确形态仍然正常命中', () => {
-  // 不做兜底不等于不认它——官方若真把 Cut 写进产物，键 Cut 应当照常命中
-  const idx = index(['Cut', 'Options']);
-  assert.strictEqual(dictAuto.resolveIn(idx, 'Cut').text, 'Cut');
-  assert.strictEqual(dictAuto.resolveIn(idx, 'Options').text, 'Options');
+test('resolveIn：多词文案（含空白）的大小写兜底保持不变', () => {
+  const idx = index(['Copy File Path', 'Default branch', 'Force push', '`${o} pull request`']);
+  assert.strictEqual(dictAuto.resolveIn(idx, 'Copy file path').text, 'Copy File Path');
+  assert.strictEqual(dictAuto.resolveIn(idx, 'Default Branch').text, 'Default branch');
+  assert.strictEqual(dictAuto.resolveIn(idx, 'Force Push').text, 'Force push');
+  assert.strictEqual(dictAuto.resolveIn(idx, '`${o} Pull Request`').text, '`${o} pull request`');
 });
 
 test('resolveIn：作用域键只认它绑定的那个文件', () => {
@@ -121,21 +139,154 @@ test('buildCandidates：只收 jsx 为真的新增候选，字面量侧一律不
 });
 
 test('buildCandidates：形态已被历史键继承到译文的候选不进待译队列', () => {
-  // 实测 3.6.7 的 22 条候选里有 8 条属此类：源码写 Description、产物里是 description，
-  // 而历史键 Description 已经经大小写兜底把这形态占了。它们不该再问 AI——白花 tokens，
-  // 更要紧的是 AI 的译文会覆盖掉人工审过的那条（那次译文恰好相同才没显出问题）
-  const indexes = twoPlatforms(['description'], ['description']);
-  const history = new Map([['Description', '描述']]);
+  // 实测 3.6.7 的 22 条候选里有 8 条属此类：源码写 Default Branch、产物里是 Default branch，
+  // 而历史键 Default Branch 已经经大小写兜底把这形态占了。它们不该再问 AI——白花 tokens，
+  // 更要紧的是 AI 的译文会覆盖掉人工审过的那条（那次译文恰好相同才没显出问题）。
+  // 注意兜底只对多词文案成立；`Description`→`description` 这种单 token 兜底见下面回归用例。
+  const indexes = twoPlatforms(['Default branch'], ['Default branch']);
+  const history = new Map([['Default Branch', '默认分支']]);
   const jsxFound = new Map([
-    ['description', { source: 'ui/preferences.tsx', files: new Set(['main.js']), jsx: true }],
+    ['Default branch', { source: 'ui/preferences.tsx', files: new Set(['main.js']), jsx: true }],
   ]);
 
   const { perPlatform, stats, pending } = dictAuto.buildCandidates({ indexes, history, jsxFound });
 
   assert.strictEqual(pending.length, 0, '已有译文的形态不该进待译队列');
   assert.strictEqual(stats.added, 0, 'added 的口径是「需要 AI 的形态数」');
-  assert.strictEqual(perPlatform.windows.get('description').zh, '描述', '继承来的译文要留住');
-  assert.strictEqual(perPlatform.macos.get('description').zh, '描述');
+  assert.strictEqual(perPlatform.windows.get('Default branch').zh, '默认分支', '继承来的译文要留住');
+  assert.strictEqual(perPlatform.macos.get('Default branch').zh, '默认分支');
+});
+
+// ============================ 自动继承 / AI 候选防线（非界面标识回归） ============================
+
+test('buildCandidates：单 token 大小写兜底不再把历史 UI 键继承成小写标识（enterprise 回归）', () => {
+  // 4.0.0/4.0.1 的 `enterprise`→「企业版」来自 ① 继承：历史键 `Enterprise` 是界面文案，
+  // 新产物里没有 `Enterprise`，只有 9 处内部逻辑用的 `enterprise`；旧 resolveIn 的大小写兜底
+  // （长度 10 ≥ 8）把它当成了文案形态继承进字典。现在单 token 不再兜底。
+  const indexes = twoPlatforms(
+    ['enterprise', 'Copy File Path', 'Default branch'],
+    ['enterprise', 'Copy File Path', 'Default Branch']
+  );
+  const history = new Map([
+    ['Enterprise', '企业版'],        // 4.0.0 产物里只有小写标识 enterprise → 不得继承
+    ['Copy file path', '复制文件路径'], // 多词文案的大小写漂移 → 照旧继承
+    ['Default Branch', '默认分支'],
+  ]);
+  const { perPlatform, stats, dropped } = dictAuto.buildCandidates({
+    indexes,
+    history,
+    jsxFound: new Map(),
+  });
+
+  assert.ok(!perPlatform.windows.has('enterprise'), 'enterprise 不得被继承进字典');
+  assert.ok(!perPlatform.windows.has('Enterprise'), '原大小写形态不在产物里，也不该凭空出现');
+  assert.ok(!perPlatform.macos.has('enterprise'));
+  assert.ok(dropped.includes('Enterprise'), 'Enterprise 应记为官方已删除');
+  assert.strictEqual(stats.inherited, 2);
+  assert.strictEqual(perPlatform.windows.get('Copy File Path').zh, '复制文件路径');
+  assert.strictEqual(perPlatform.windows.get('Default branch').zh, '默认分支');
+
+  const { segments } = dictAuto.toSegments(perPlatform, indexes.windows.exact);
+  assert.ok(!('enterprise' in segments.common));
+  assert.deepStrictEqual(Object.keys(segments.common).sort(), ['Copy File Path', 'Default branch']);
+});
+
+test('buildCandidates：全小写裸标识符不进 AI 候选（accounts 回归），正常 UI 候选不受影响', () => {
+  // 4.0.0 的 `accounts`→「账户」来自 ② 新增候选：源码 JSX 文本 `Accounts` 经忽略大小写的归一化
+  // 误配到产物里的小写逻辑标识 `accounts` 上，被当新增文案送 AI。scan 不再给它 jsx 标记，
+  // 自动产出这里再兜一层：全小写裸标识符即便标了 jsx 也绝不入待译队列。
+  const indexes = twoPlatforms(
+    ['Accounts', 'accounts', 'Add Repository', 'Signed out', 'with copilot', '`Ignore ${c.length} selected files (add to .gitignore)`'],
+    ['Accounts', 'accounts', 'Add Repository', 'Signed out', 'with copilot', '`Ignore ${c.length} selected files (add to .gitignore)`']
+  );
+  const jsxFound = new Map([
+    ['accounts', { source: 'ui/preferences/accounts.tsx', files: new Set(['main.js']), jsx: true }],
+    ['Accounts', { source: 'ui/preferences/accounts.tsx', files: new Set(['main.js']), jsx: true }],
+    ['Add Repository', { source: 'ui/app.tsx', files: new Set(['main.js']), jsx: true }],
+    ['Signed out', { source: 'ui/app.tsx', files: new Set(['main.js']), jsx: true }],
+    ['with copilot', { source: 'ui/changes/commit-message.tsx', files: new Set(['main.js']), jsx: true }],
+    ['`Ignore ${c.length} selected files (add to .gitignore)`', { source: 'ui/app.tsx', files: new Set(['main.js']), jsx: true }],
+  ]);
+
+  const { perPlatform, pending, stats } = dictAuto.buildCandidates({
+    indexes,
+    history: new Map(),
+    jsxFound,
+  });
+
+  const texts = pending.map((p) => p.text);
+  assert.ok(!texts.includes('accounts'), '全小写裸标识符不得成为 AI 候选');
+  assert.ok(!perPlatform.windows.has('accounts'));
+  assert.ok(!perPlatform.macos.has('accounts'));
+  assert.ok(texts.includes('Accounts'), '首字母大写的正常 UI 文案照常进队列');
+  assert.ok(texts.includes('Add Repository'));
+  assert.ok(texts.includes('Signed out'));
+  assert.ok(texts.includes('with copilot'), '含空格的全小写片段（源码本身全小写）是正常 UI 候选');
+  assert.ok(texts.includes('`Ignore ${c.length} selected files (add to .gitignore)`'), '整模板候选不受影响');
+  assert.strictEqual(stats.added, pending.length);
+});
+
+test('buildCandidates：历史精确小写键照常继承，已有 accounts 历史键也不会被当成候选重译', () => {
+  // 边界：防线只拦「大小写兜底」与「自动新增候选」，精确继承不受影响——
+  // changes/not/would/rebasing/dismiss 等合法小写键在新产物里精确存在时仍原样继承。
+  const indexes = twoPlatforms(
+    ['changes', 'not', 'would', 'rebasing', 'dismiss', 'Accounts', 'accounts', 'Add Repository'],
+    ['changes', 'not', 'would', 'rebasing', 'dismiss', 'Accounts', 'accounts', 'Add Repository']
+  );
+  const history = new Map([
+    ['changes', '处更改'],
+    ['not', '不会'],
+    ['would', '会'],
+    ['rebasing', '变基到'],
+    ['main.js|dismiss', '忽略'],
+    ['Accounts', '账户'],
+  ]);
+  const jsxFound = new Map([
+    ['accounts', { source: 'ui/preferences/accounts.tsx', files: new Set(['main.js']), jsx: true }],
+    ['Add Repository', { source: 'ui/app.tsx', files: new Set(['main.js']), jsx: true }],
+  ]);
+  const { perPlatform, pending } = dictAuto.buildCandidates({ indexes, history, jsxFound });
+
+  assert.strictEqual(perPlatform.windows.get('changes').zh, '处更改');
+  assert.strictEqual(perPlatform.windows.get('not').zh, '不会');
+  assert.strictEqual(perPlatform.windows.get('would').zh, '会');
+  assert.strictEqual(perPlatform.windows.get('rebasing').zh, '变基到');
+  assert.strictEqual(perPlatform.windows.get('main.js|dismiss').zh, '忽略');
+  assert.strictEqual(perPlatform.windows.get('Accounts').zh, '账户', '大写 Accounts 是合法 UI 键，精确继承');
+  assert.ok(!perPlatform.windows.has('accounts'), '小写 accounts 既无历史键也不得成为候选');
+  assert.deepStrictEqual(pending.map((p) => p.text), ['Add Repository']);
+});
+
+test('buildCandidates：候选大小写归一兜底的边界——含空格/首字母大写/作用域/模板', () => {
+  // 单 token 被拦；含空格的多词、首字母大写的单词、模板键照旧走大小写兜底继承
+  const indexes = twoPlatforms(
+    ['Force push', 'Edit', '`${o} pull request`'],
+    ['Force push', 'Edit', '`${o} pull request`']
+  );
+  const history = new Map([
+    ['Force Push', '强制推送'],
+    ['Edit', '编辑'],
+    ['`${o} Pull Request`', '`${o}拉取请求`'],
+    ['Edi', '旧短键'],
+  ]);
+  const { perPlatform, dropped } = dictAuto.buildCandidates({ indexes, history, jsxFound: new Map() });
+  assert.strictEqual(perPlatform.windows.get('Force push').zh, '强制推送');
+  assert.strictEqual(perPlatform.windows.get('Edit').zh, '编辑');
+  assert.strictEqual(perPlatform.windows.get('`${o} pull request`').zh, '`${o}拉取请求`');
+  // 单 token 不同大小写的旧短键只能按已删除处理
+  assert.deepStrictEqual(dropped, ['Edi']);
+});
+
+test('isLowercaseIdentifierForm：裸小写标识符判定', () => {
+  for (const s of ['accounts', 'description', 'enterprise', 'formatting', 'archived',
+    'github.com', 'anthropic', 'hubot/cool-repo', 'now.', 'a11y', 'en-us']) {
+    assert.strictEqual(dictAuto.isLowercaseIdentifierForm(s), true, `${JSON.stringify(s)} 应判为裸小写标识符`);
+  }
+  for (const s of ['Edit', 'Accounts', 'Description', 'Signed out', 'Default branch', ' (missing)',
+    'with copilot', 'with Copilot', 'en-US', '`${o} pull request`', '`Ignore ${c.length} selected files`',
+    '', '123', '  ', 'A']) {
+    assert.strictEqual(dictAuto.isLowercaseIdentifierForm(s), false, `${JSON.stringify(s)} 不该判为裸小写标识符`);
+  }
 });
 
 test('buildCandidates：两平台形态不同时，只有缺译文的那个平台进队列', () => {
@@ -152,6 +303,46 @@ test('buildCandidates：两平台形态不同时，只有缺译文的那个平�
   assert.strictEqual(pending.length, 1);
   assert.deepStrictEqual(pending[0].targets, [{ platform: 'windows', key: 'Default branch' }]);
   assert.strictEqual(perPlatform.macos.get('Default Branch').zh, '默认分支');
+});
+
+test('buildCandidates：混合用途字面量 renderer.js|files / changed 不从历史并集继承（3.7.1+ 逻辑保护）', () => {
+  // 旧 3.6.x 字典里的 `renderer.js|files` 只用于显示；3.7.1 起同一字面量又出现在两处
+  // `"files"!==rev-parse --show-ref-format 输出` 的逻辑比较里。历史并集继承会把旧键带进新版本
+  // 并改坏这两处比较，因此自动产出明确不继承这两个键；其余既有键照常继承。
+  const win = index(['files', ' changed ', ' conflicted ', 'Normal UI'], 'renderer.js');
+  const mac = index(['files', ' changed ', ' conflicted ', 'Normal UI'], 'renderer.js');
+  const history = new Map([
+    ['renderer.js|files', '文件'],
+    ['renderer.js| changed ', ' 个更改的 '],
+    ['renderer.js| conflicted ', ' 处冲突文件'],
+    ['renderer.js|Normal UI', '正常界面'],
+    ['files', '文件'],           // 裸键形态一并拦，防历史里换形态写入
+    [' changed ', ' 个更改的 '],
+  ]);
+  const { perPlatform, stats, dropped } = dictAuto.buildCandidates({
+    indexes: { windows: win, macos: mac },
+    history,
+    jsxFound: new Map(),
+  });
+
+  for (const k of ['renderer.js|files', 'renderer.js| changed ', 'files', ' changed ']) {
+    assert.ok(!perPlatform.windows.has(k), `${k} 不该被继承`);
+    assert.ok(!perPlatform.macos.has(k));
+    assert.ok(dropped.includes(k), `${k} 应记入 dropped`);
+  }
+  assert.strictEqual(perPlatform.windows.get('renderer.js| conflicted ').zh, ' 处冲突文件');
+  assert.strictEqual(perPlatform.windows.get('renderer.js|Normal UI').zh, '正常界面');
+  assert.strictEqual(stats.inherited, 2);
+  assert.strictEqual(stats.dropped, 4);
+  // 混合用途键即使被某个 JSX 候选提出也不进 AI 队列
+  const withJsx = dictAuto.buildCandidates({
+    indexes: { windows: win, macos: mac },
+    history: new Map(),
+    jsxFound: new Map([
+      ['files', { source: 'ui/x.tsx', files: new Set(['renderer.js']), jsx: true }],
+    ]),
+  });
+  assert.ok(!withJsx.pending.some((p) => p.text === 'files'));
 });
 
 // ============================ 注入块字面量 ============================

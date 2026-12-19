@@ -143,13 +143,13 @@ macOS 平台段的来源是**官方 macOS 产物**（`GitHub.Desktop-x64.zip` / 
 
 判据是**看出现位置的上下文**（前 80 / 后 16 字符），而不是看文案长相——同一个 `File` 既可能是菜单项也可能是模块导出名。上表是逐处人工核对（一次性探针，未入库）的结论；复核时按上述判据取每处出现的上下文重走一遍即可。
 
-这张表不只约束人工。第 6 组的大小写兜底一度把历史键 `Cut` / `Install` / `Options` 兜到产物里的 `cut` / `install` / `options` 上——后两者分别是 Git LFS 子命令参数（`["lfs","install"]`）与属性描述符键名（`{key:"options"}`），正是上表那类形态。`resolveIn` 为此加了「无空格且不足 8 字符的单形态短键不做兜底」的守卫：真正的形态漂移都是多词文案（`Copy file path` → `Copy File Path`），短标识符不可能是文案的书写变体。
+这张表不只约束人工。第 6 组的大小写兜底一度把历史键 `Cut` / `Install` / `Options` 兜到产物里的 `cut` / `install` / `options` 上——后两者分别是 Git LFS 子命令参数（`["lfs","install"]`）与属性描述符键名（`{key:"options"}`），正是上表那类形态。`resolveIn` 为此先只拦了「无空格且不足 8 字符」的单形态短键，**2026-12-19 收紧为：大小写兜底只对含空白的多词文案开放，单 token 键一律只认精确形态**——旧守卫仍让长单 token 漏过：4.0.0/4.0.1 的历史 UI 键 `Enterprise` 被兜底套到产物里 9 处内部逻辑用的 `enterprise` 上，继承成「企业版」写进字典。真正的形态漂移都是多词文案（`Copy file path` → `Copy File Path`）；实测 3.7.2/4.0.0/4.0.1 三版产物上全部 202～203 条需要兜底的历史键里，唯一被新守卫拦下的单 token 就是 `Enterprise`→`enterprise`，多词变体（`Default Branch`→`Default branch`、`Force Push`→`force push`）不受影响；单 token 的书写变体（如 `GitHub.com` vs `github.com`）属域名/标识符，宁可留英文也不猜。
 
 ### 5. CI 定时字典（`.github/workflows/dict-auto.yml`）
 
 `on: schedule`（每日）+ `workflow_dispatch`（可指定单个版本或版本列表，用于回填）。
 
-流程：解析目标版本 → 已有字典按 `--on-exist` 处置（默认跳过，幂等）→ 取两平台产物提取 → **以历史字典的键为锚**逐条核对新产物里的形态（继承）→ 官方新增的 **JSX 文本节点**候选走 AI 翻译（OpenAI 兼容协议，`fetch` 到 `${AI_BASE_URL}/chat/completions`）→ `dict-edit` 事务写入 → 产物干跑（在内存里把字典套回两平台产物，做补丁后语法校验 + 命中率阈值）→ `dict-edit validate` → 通过则提交，不通过则**删掉刚产出的字典**并让 job 失败。
+流程：解析目标版本 → 已有字典按 `--on-exist` 处置（默认跳过，幂等）→ 取两平台产物提取 → **以历史字典的键为锚**逐条核对新产物里的形态（继承）→ 官方新增的 **JSX 文本节点**候选走 AI 翻译（OpenAI 兼容协议，`fetch` 到 `${AI_BASE_URL}/chat/completions`；候选与继承各有一道「非界面标识」防线，见下文第 4 点）→ `dict-edit` 事务写入 → 产物干跑（在内存里把字典套回两平台产物，做补丁后语法校验 + 命中率阈值）→ `dict-edit validate` → 通过则提交，不通过则**删掉刚产出的字典**并让 job 失败。
 
 **候选为什么是「历史字典锚定 + JSX 侧新增」而不是「`scan` 出各平台候选键」**：产物字面量里「是不是界面文案」在静态层面无从判断。实测 3.6.6 macOS 产物，字面量侧 1714 条候选里 1138 条是枚举值（`Canceled`）、事件名（`PageDown`）、注册表配置（`VSCodium`）、URL 片段（`/graphql`）、第三方包标识符——形态上与界面文案无从区分；JSX 文本节点侧 150 条里 130 条命中既有字典，口径准得多。所以 CI 只收 JSX 侧的新增，字面量侧新增留给 `scan` 报告由人工判断。`scan.collectCandidates` 为此加了 `jsx` 标记，命令行入口与 CI 共用同一套过滤规则。两处取舍（候选口径与平台分段）的取证见 `tasks.md` 第 6.1 节。
 
@@ -157,7 +157,11 @@ macOS 平台段的来源是**官方 macOS 产物**（`GitHub.Desktop-x64.zip` / 
 
 1. **思考强度默认最低档，且与超时要联动**。候选是界面短句，用不上深度推理：实测同一个简单问题，不传该字段 0.5k 思考 tokens / 10 秒，最低档 1.8k，最高档 12k / 97 秒——思考量差约 23 倍，**耗时涨得更猛**（参数名就是请求体的 `reasoning_effort`）。所以默认走 `low`、超时默认 120 s，两者都可配（`AI_REASONING_EFFORT` / `--ai-effort`、`AI_TIMEOUT_SEC` / `--ai-timeout`）——**开了高思考强度就必须同步放大超时**，否则每批超时后逐条重试，更慢且请求数翻倍。取值原样透传、不校验（各网关认的档位不同），另留 `none` 作逃生口：网关对不认识的档位直接报错时，退回接口自己的默认档。这几项配置的存法按「公开仓库里谁能看见」分两处：`AI_MODEL` 与这两个参数走**仓库变量**（不暴露基础设施信息，且日志里看得见——排查「配置到底生效没有」时省事），`AI_BASE_URL` 与 `AI_API_KEY` 走 **Secrets**（前者指向自建网关、后者是凭据，公开仓库的 Actions 日志人人可看，两者都会被打成 `***`）。
 2. **「AI 原样返回」是结论，不是失败**。系统提示词要求专有名词（`github.com`、`GitHub Desktop`、仓库路径）原样返回，而 `rejectReason` 的「译文必须含 CJK」判据会把这类判成「没翻译」——实测 3.6.7 的 22 条候选里 10 条如此，未译比例 45% 直接越过 30% 门槛，整个版本产不出来。故 `isEcho()` 把它们分流为**无需翻译**：不写进字典（写了就是「原文 → 原文」，没有替换效果，还会让 `validate` 一直提示「疑似漏译」），也不计未译，单列进报告的 `echoedRows` 留痕。代价是这类条目每个版本都会作为新增候选重问一次 AI（多花几条 tokens）——不为此另建持久清单，那要往字典里加一个新段与一套读写迁移，收益只是省几条 tokens。它与「AI 偷懒把该译的也原样返回」在数据上区分不了，故条目数与清单在日志和 CI 汇总里可见，干跑命中率与人工抽查是剩下的防线。
-3. **已有译文的形态不再问 AI**。候选文本可能与某条历史键只差大小写，而那条形态早已由继承路径写入译文（源码里写一种大小写、产物里是另一种）。这类候选此前会照常进队列，AI 的译文**直接覆盖掉人工审过的译文**——实测 3.6.7 上新增候选由 22 条降到 20 条，即拦下 2 条这类重复请求（那次译文恰好相同，才没显出问题）。故 `buildCandidates` 跳过「该形态已有译文」的候选，`added` 的口径随之定为「需要 AI 的形态数」，与 `translated + echoed + untranslated` 对齐。
+3. **已有译文的形态不再问 AI**。候选文本可能与某条历史键只差大小写，而那条形态早已由继承路径写入译文（源码里写一种大小写、产物里是另一种，如 `Default Branch` → 产物 `Default branch`）。这类候选此前会照常进队列，AI 的译文**直接覆盖掉人工审过的译文**——实测 3.6.7 上新增候选由 22 条降到 20 条，即拦下 2 条这类重复请求（那次译文恰好相同，才没显出问题）。故 `buildCandidates` 跳过「该形态已有译文」的候选，`added` 的口径随之定为「需要 AI 的形态数」，与 `translated + echoed + untranslated` 对齐。
+4. **非界面标识不做自动继承 / 翻译**（2026-12-19 加，均由真实误译事故逼出）：
+   - **继承侧**：`resolveIn` 的大小写兜底只对含空白的多词文案开放，单 token 键只认精确形态（见第 4 节末段）。历史 UI 键 `Enterprise` 因此不会再被套到产物里 9 处内部逻辑的小写 `enterprise` 上并继承成「企业版」（4.0.0/4.0.1 的 `enterprise` 事故）。
+   - **候选侧（两道）**：`scan.collectCandidates` 只把与源码 JSX 文本大小写相容的产物形态标 `jsx`——源码 `Accounts` / `Description` 含大写字母时，归一桶里全小写的 `accounts` / `description` 不是它的显示形态（产物 sentenceCase 不会把首字母大写压成小写），不再标 jsx；`dict-auto.buildCandidates` 再对全小写裸标识符形态（无空白、全小写、仅 `[A-Za-z0-9_$./-]`）一律不送 AI 候选。4.0.0 的 `accounts`→「账户」正是归一化误配所致，3.6.7 的 `description` / `difference` / `formatting` / `notifications` / `accessibility` / `archived` 亦同。界面文案按 sentenceCase 首字母大写，正常多词 / 首字母大写候选不受影响；历史里精确存在的小写 UI 键（`changes` / `not` / `would` / `rebasing` 等）照常继承，多词的大小写兜底（`Copy file path`→`Copy File Path`、`Force Push`→`force push`）保持不变。回归用例见 `test/dict/dict-auto.test.js` 与 `test/cmd/scan-candidates.test.js`。
+   - **混合用途字面量不从历史继承**：`MIXED_USE_KEYS`（`renderer.js|files`、`renderer.js| changed ` 及裸键 `files` / ` changed `）在继承与候选两条路都直接丢弃。旧 3.6.x 字典里 `renderer.js|files` 只命中显示（`renderFileHeader` 与冲突合并提示）；3.7.1 起同一字面量又出现在两处 `"files"!==…rev-parse --show-ref-format…` 的 git 输出比较里——若未来新版本从旧版并集把它继承回来，会改坏辅助提交快照校验与 `withRefLock`。3.7.1/3.7.2/4.0.0/4.0.1 已按规则清理：删 `renderer.js|files` 与 `renderer.js| changed `、补各自缺失的 `` ` ${(0,Xx.Z)(n)} conflicted ${s}` `` 整模板键（文件列表头整句保持英文，冲突提示两处都是干净中文）；详见 `tasks.md` 6.6。
 
 **失败为什么是「删掉刚产出的字典」而不是「保留产物」**：字典一旦落盘，下次重跑会因「已有字典」而跳过，一次失败的产出就被永久固化（回填历史版本时尤其要紧）。官方产物本就在 `tmp/` 下、不在删除范围，排查不缺素材。job 失败 + `::error::` 注解已足够暴露问题——schedule 失败 GitHub 默认就给仓库所有者发通知，再开 issue 是重复。
 

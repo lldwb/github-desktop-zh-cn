@@ -87,7 +87,7 @@
 
 **修掉的两个真缺陷**（都由上面的口径在真实产物上暴露）：
 
-1. **大小写兜底把代码标识符当成了文案**。`Cut` → `cut`、`Install` → `install`、`Options` → `options` 兜底命中后写进了字典，而它们在产物里分别是 Electron 菜单的 role 值（`role:"cut"`）、Git LFS 子命令参数（`["lfs","install"]`）、属性描述符键名（`{key:"options"}`）——替换进去会直接破坏功能。**修法**：`resolveIn` 对「无空格且不足 8 字符」的单形态短键不做兜底（真正的形态漂移都是多词文案，`Copy file path` → `Copy File Path`），含空格的键一律照旧。
+1. **大小写兜底把代码标识符当成了文案**。`Cut` → `cut`、`Install` → `install`、`Options` → `options` 兜底命中后写进了字典，而它们在产物里分别是 Electron 菜单的 role 值（`role:"cut"`）、Git LFS 子命令参数（`["lfs","install"]`）、属性描述符键名（`{key:"options"}`）——替换进去会直接破坏功能。**修法**：`resolveIn` 对「无空格且不足 8 字符」的单形态短键不做兜底（真正的形态漂移都是多词文案，`Copy file path` → `Copy File Path`），含空格的键一律照旧。（2026-12-19 进一步收紧为**单 token 一律不兜底、大小写兜底只对含空白的多词文案开放**——旧守卫漏掉了 8 字符以上的长单 token，见 6.6。）
 2. **平台专用译文被通用译文挤掉**。`common` 段的 `Open with…`（打开方式…）只能兜底命中 macOS 产物里的 `Open With…`，而 `macos` 段的 `Open With…`（用其他应用打开…）是精确命中——遍历顺序让前者先落位、后者被 `put` 的「先见者胜」丢掉，`Contract/Expand Active Resizable` 两条同病。**修法**：`put` 加精确标记，精确命中压过兜底命中。
 
 **双平台端到端实测**（真实产物，`--version 3.6.7 --reuse --no-ai`）：历史字典 3.6.5 / 3.6.6 共 1963 条 → 续用 1963 条**零丢失**，官方已删除 0 条；分段 `common` 1868 / `macos` 231；干跑 Windows 命中 2262 处、生效 1820/1851（**98.3%**），macOS 命中 2199 处、生效 1738/1763（**98.6%**），两侧都过 95% 阈值。**与既有 3.6.6 字典逐键对比**：`common` 新增 1 / 删除 0 / 译文变化 0，`macos` 新增 135 / 删除 0 / 译文变化 0，`windows` 与 `linux` 保持为空，`groups` 46 → 46——**零回归**，且补上了 135 条此前遗漏的 macOS Title Case 文案（`Add Repository`、`Delete Branch`、`Confirm Discard Changes` 等，第 4 组的 96 条只覆盖菜单 label 口径）。
@@ -100,7 +100,7 @@
 
 **最终产出**（`--version 3.6.7 --reuse`，超时 900 s）：20 条新增候选 → **译出 10 条、无需翻译 10 条、未译 0 条**；分段 `common` 1876 / `macos` 233；干跑 Windows 命中 2319 处、生效 1827/1858（**98.3%**），macOS 命中 2259 处、生效 1747/1772（**98.6%**）；与 3.6.6 逐键对比**新增 146 / 删除 0 / 译文变化 0**。
 
-新增的 146 条里，145 条剥掉作用域前缀、统一小写后能对上历史键——都是同一文案的另一种书写形态（`Description` → `description`、`Default branch` → `Default Branch`），整串匹配下两种形态必须各自成键，并不是重复；其中 `Archived`（已归档）与 `archived`（已存档）的译文本就不同。全新文案只有 `GitHub's Logos` 一条。AI 译出的 10 条为 `description` / `difference` / `formatting` / `notifications` / `accessibility` / `archived` / `Default Branch` / `Open Repository` / `Fake account` / `GitHub's Logos`，译文逐一抽查正确、风格一致。
+新增的 146 条里，145 条剥掉作用域前缀、统一小写后能对上历史键——都是同一文案的另一种书写形态（`Description` → `description`、`Default branch` → `Default Branch`），整串匹配下两种形态必须各自成键，并不是重复；其中 `Archived`（已归档）与 `archived`（已存档）的译文本就不同。全新文案只有 `GitHub's Logos` 一条。AI 译出的 10 条为 `description` / `difference` / `formatting` / `notifications` / `accessibility` / `archived` / `Default Branch` / `Open Repository` / `Fake account` / `GitHub's Logos`，译文逐一抽查正确、风格一致。**（后记，2026-12-19：其中 `description` / `difference` / `formatting` / `notifications` / `accessibility` / `archived` 六条经官方产物逐处复核，全部只命中非界面用途——CSS 类名 / 属性键 / date-fns 的 `context` / `getTabId` 的 id 片段——属历史误译，已从各版本字典清除并加自动防线，见 6.6。）**
 
 **默认档位定为 `low`、超时定为 120 s**（本次定案）：候选是界面短句，用不上深度推理——最低档的思考量约为最高档的 1/6（1847 vs 11979 思考 tokens），而耗时涨得更快（同一问题：不传该字段 10 秒，max 档 97 秒），默认走最低档才不至于把 CI 的 180 分钟预算耗在思考上。要高思考强度就**同时**调 `AI_REASONING_EFFORT` 与 `AI_TIMEOUT_SEC`，两者必须联动（理由见上）。取值原样透传、不校验，另留 `none` 作逃生口：网关对不认识的档位直接报错时，用它退回接口自己的默认档。
 
@@ -205,6 +205,23 @@
 **留给环境侧的动作**：`AI_BASE_URL` 这个 Secret 的值要改（本次未动它，也无权读它）——到仓库 Secrets 页按上面的常见错法核对一遍。第 6 组那条未勾选项（`workflow_dispatch` 回填实测）仍待配置修好后复跑。
 
 **环境侧已改对，链路闭环**（2026-09-19 UTC）：值为 3.6.0 与 3.6.4 连跑两次 `workflow_dispatch` 回填，两版都产出成功并推送（`f6e269f`、`38b0ce4`），上一条待办随之关闭——**这条链路第一次真正在 CI 上跑通**。落地后复查失败可见性与脱敏：两次运行里网关地址在全部步骤日志中**一次都没出现**（`接口 ***`，脱敏生效），汇总为「成功 3.6.0：common 1817 / macos 238，新译 1，无需翻译 10，未译 0」与「成功 3.6.4：…未译 0」。产物写入后 `dict-edit` 的唯一提示是 `GitHub Copilot` 一条「译文与原文相同」——产品名保持英文，四个版本字典里都有这条，与本轮改动无关。
+### 6.6 自动产出的非界面标识误入与防线（2026-12-19）
+
+**事故**：3.6.7～4.0.1 的字典里混进 10 个只命中非界面用途的键，逐键根因（官方 Windows 产物逐处核实）：
+- `description` / `formatting` / `archived` / `difference` / `accessibility` / `notifications` / `renderer.js|Abort`：3.6.7 自动产出时，源码 JSX 文本（`Description`、`Formatting`、`Archived`…）经 `normalize()` 忽略大小写归一后，把产物里同桶的小写内部标识一并标成 `jsx:true` 送 AI（`Abort` 是 3.6.5 遗留历史键，v1.0.0 已决定删、3.6.7 起被历史并集继承复活）；3.6.0/3.6.4 后来回填时又从历史并集继承到这些小写键。
+- `enterprise`（4.0.0/4.0.1）：① 继承侧——历史 UI 键 `Enterprise` 在 4.0.0 产物无精确形态，旧 `resolveIn` 的大小写兜底只拦「不足 8 字符」所以把它兜到 9 处内部逻辑用的 `enterprise` 上，译成「企业版」。
+- `accounts`（4.0.0/4.0.1）：② 候选侧——源码 JSX 文本 `Accounts` 归一化后误配产物里 2 处内部标识 `accounts`（`getTabId` 的 DOM id 片段与筛选分组 identifier），当新增文案送 AI 译成「账户」；同文件的大写 `Accounts` 才是真 UI 文案、走历史精确继承。
+
+**防线**（`scripts/dict/dict-auto.js`、`scripts/cmd/scan.js`）：
+1. `resolveIn`：大小写兜底只对含空白的多词文案开放，单 token 键只认精确形态。实测 3.7.2/4.0.0/4.0.1 三版产物上全部 202～203 条需要兜底的历史键里，唯一被拦下的单 token 就是 `Enterprise`→`enterprise`，多词变体不受影响；单 token 的精确形态（`changes`/`not`/`would`/`rebasing` 等合法小写 UI 键）照常继承。
+2. `scan.collectCandidates`：只有与源 JSX 文本大小写相容的产物形态才标 `jsx:true`——源码含大写字母时，全小写的产物形态不是它的显示形态（sentenceCase 不会把首字母大写压成小写）。实测三版 JSX 候选 159/161/161 → 149/151/151，被摘掉 `jsx` 标记的正是 `accounts`/`description`/`difference`/`formatting`/`archived`/`notifications`/`accessibility`/`github.com`/`default branch`/`anthropic`/`unreachable` 这类小写标识；合法 JSX 候选无一误伤。
+3. `buildCandidates`：全小写裸标识符形态（无空白、全小写、仅 `[A-Za-z0-9_$./-]`）即便带 `jsx:true` 也不进 AI 待译队列；含空格的全小写片段、首字母大写的单词、整模板候选不受影响。
+
+**清理**：旧版 3.6.0 / 3.6.4 / 3.6.5 / 3.6.6 / 3.6.7～3.6.11 / 3.7.1 的残留经逐版官方产物核实后经 `dict-edit remove` 清除（明细见 `tmp/leftovers-report.md`，取证在 `tmp/leftovers/`；不计入仓库跟踪文件）。回归用例在 `test/dict/dict-auto.test.js`、`test/cmd/scan-candidates.test.js`。
+
+**`files` 混合键处置（同一轮）**：`renderer.js|files="文件"` 在官方 Windows 产物上实测——3.6.0～3.6.11 各只有 3 处显示用途（`renderFileHeader` 与两处 `renderConflictedMergeMessage`），无逻辑命中；**3.7.1～4.0.1 各 5 处 = 2 处逻辑 + 3 处显示**。两处逻辑是 `if("files"!==…rev-parse --show-ref-format…stdout…)`（`assisted-commit/snapshot.ts` 与 `update-ref.ts` 的 `withRefLock`），替换成 `"文件"` 后与 git 运行时输出恒不等、两条流程必抛错；显示侧 ` changed ` + `files` 混排、缺整模板的第 5 处输出「处冲突文件文件」。按 `翻译维护.md`「显示与逻辑复用同一字面量」规则（比较对象是 git 输出，不满足整体替换条件）处置：
+- **3.7.1 / 3.7.2 / 4.0.0 / 4.0.1** 各 3 条 ops（`dict-edit apply`）：删 `renderer.js|files` 与 `renderer.js| changed `，补该版缺失的 `` ` ${(0,Xx.Z)(n)} conflicted ${s}` `` 整模板键（3.7.1/3.7.2 同一别名 `Nc.Z`，4.0.0 `Vc.Z`，4.0.1 `jc.Z`）→ `` ` ${(0,Xx.Z)(n)} 处冲突文件` ``，归 `待分组`。改后官方 Windows 产物实测：两处 `if("files"!==` 原样保留、` changed ` 与 `files` 命中 0、` conflicted ` 仅横幅 1 处、新模板键命中 1、文件列表头整句英文 `2 changed files`、两处合并提示均为干净中文、替换后语法通过。
+- **3.6.0～3.6.11**：`files` 在该批产物无逻辑命中（仅显示），且多数版本本就缺冲突提示的整模板键——本轮不动这些旧版字典的 `files`/` changed `（历史显示问题另案）；由 `MIXED_USE_KEYS` 保证它们不会在以后的新版本被历史并集继承（否则旧键会借着新产物里的两处逻辑比较复活）。
 
 ## 7. Gitee 发版与检查更新优先级
 

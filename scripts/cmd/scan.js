@@ -103,7 +103,15 @@ function collectCandidates({ appDir, known = new Set(), minLength = 8 } = {}) {
       if (known.has(normalize(c))) return;
       const real = index.get(normalize(c));
       if (!real) return; // 产物里不存在（JSX 元素拼接出来的显示文本等）
+      // 归一化忽略大小写，于是一个 JSX 源文本所在桶里可能同时有真正的显示形态与全小写的内部标识：
+      // 源码 `Accounts` / `Description` 会把产物里的 `accounts` / `description` 一并标成 jsx:true，
+      // 自动产出随即把它们当新增文案送 AI 翻译（4.0.0 的 accounts、3.6.7 的 description 即如此）。
+      // 产品侧 sentenceCase 只把首词之后的词变小写，不会把首字母大写压成小写——源码文本含大写
+      // 字母时，全小写的产物形态不可能是它的显示结果，因此不给它 jsx 标记（字面量侧的收录照旧，
+      // 由人工 scan 报告判断）。源码本身全小写的文本（如 `with copilot`）不受影响。
+      const sourceHasUpper = /[A-Z]/.test(c);
       for (const [t, files] of real) {
+        if (jsx && sourceHasUpper && !/[A-Z]/.test(t)) continue;
         const hit = found.get(t);
         if (hit) {
           for (const f of files) hit.files.add(f);

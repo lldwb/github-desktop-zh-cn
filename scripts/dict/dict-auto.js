@@ -235,16 +235,20 @@ function withInjectedLiterals(idx, darwinOrLabels) {
 // 先试精确形态，再退到「只差大小写」的形态——官方把 Copy file path 改成 Copy File Path
 // 这类纯大小写微调很常见，不该让整条译文因此丢掉。作用域键只认它绑定的那个文件。
 //
-// 但「无空格且不足 8 字符」的单形态短键不做兜底。产物里这类形态的大小写变体几乎都是代码
-// 标识符而非文案：实测 Windows 产物里 `cut`/`find`/`paste`/`redo` 是 Electron 菜单的 role 值
-// （role:"cut"）、`install` 是 Git LFS 子命令参数（["lfs","install"]）、`options` 是属性描述符
-// 键名（{key:"options"}）——照兜底会把这些词替换成 剪切/查找/粘贴/重做/安装/选项，破坏功能。
-// 真正的形态漂移是多词文案（Copy file path → Copy File Path），含空格的键一律照旧兜底。
+// 但大小写兜底**只对含空白的多词文案开放**，单形态键（无空白的单个 token）一律只认精确形态。
+// 产物里单 token 的小写形态几乎都是代码标识符而非文案：`cut`/`find`/`paste`/`redo` 是 Electron
+// 菜单 role 值、`install` 是 Git LFS 子命令参数、`options` 是属性描述符键名、`enterprise` 是
+// 4.0.0 里新增的分组/认证标识（实测 9 处全为内部逻辑）——照兜底会把这些标识替换成中文、破坏功能。
+// 旧守卫按「不足 8 字符」拦短键，`enterprise`/`description`/`formatting` 这类长词的兜底仍然漏过
+// （4.0.0/4.0.1 的 `Enterprise`→`enterprise` 就是这样被继承成「企业版」写进字典的）。实测
+// 3.7.2/4.0.0/4.0.1 三版产物上，全部 202～203 条需要大小写兜底的历史键里唯一不需要兜底的
+// 单 token 条目正是 `Enterprise`→`enterprise`，其余都是多词文案（Copy file path → Copy File Path）；
+// 单 token 的书写变体（如 `GitHub.com` vs `github.com`）属域名/标识符，宁可留英文也不猜。
 function resolveIn(idx, key) {
   const { file, key: bare } = common.splitScopedKey(key);
   const exact = idx.exact.get(bare);
   if (exact && (!file || exact.has(file))) return { text: bare, files: exact };
-  if (!bare.includes(' ') && bare.length < 8) return null;
+  if (!/\s/.test(bare)) return null;
   const cands = idx.lower.get(bare.toLowerCase());
   if (cands) {
     // 排序后取首见，保证同输入必定同输出
@@ -256,7 +260,36 @@ function resolveIn(idx, key) {
   return null;
 }
 
+// 已知混合用途字面量：同一个字面量既参与逻辑（比较/查表）又参与显示，字典按整串匹配无法只换显示处。
+// 按 `docs/agents/翻译维护.md`「显示与逻辑复用同一字面量」的规则，这类形态应保持英文、由整模板键覆盖显示；
+// 自动产出**不从历史并集继承**它们：
+//   - `renderer.js|files`：3.6.x 里只用于显示（renderFileHeader / 冲突合并提示）；3.7.1 起同一字面量又出现在
+//     两处 `"files"!==…rev-parse --show-ref-format…`（git 运行时输出）比较里——继承进新版本就会把
+//     辅助提交快照校验与 `withRefLock` 路径改坏。3.7.1～4.0.1 已按整模板方案清理（删 `files` 与 ` changed `、
+//     补各自的 `(0,Xx.Z)(n) conflicted ${s}` 整模板键）。
+//   - `renderer.js| changed `：与 `files` 成对；单独继承会在文件列表头渲染出「2 个更改的 files」半截混排，
+//     清理后该列表头按 README「已知限制」整句保持英文 `2 changed files`。
+// 旧 3.6.x 字典仍保留这两个显示用途键（历史版本不改写显示），没有这道拦截时它们会在下一个新版本
+// 被历史并集重新继承回来——这正是本条存在的理由。裸键（无作用域）一并拦，防历史里换形态写入。
+const MIXED_USE_KEYS = new Set(['renderer.js|files', 'files', 'renderer.js| changed ', ' changed ']);
+
 // ============================ 候选与分段 ============================
+
+// 「裸小写标识符」形态：不含空白、全部小写、只由 ASCII 字母数字与 _ $ . / - 组成且至少一个字母。
+// 产物里这类形态几乎都是内部标识（属性名、枚举值、CSS 类、域名、路径片段），不是界面文案——
+// 界面文案即使只有一个词也按 sentenceCase 首字母大写（Edit / Accounts / Description）。
+// 4.0.0 的 `accounts` 就是源码 JSX 文本 `Accounts` 经「忽略大小写」归一后误配到产物里的小写
+// 标识上，被当成新增候选送给 AI 译成「账户」写进字典。自动候选一律不收这种形态：宁可留英文，
+// 也不把内部标识翻成中文；正常的多词/首字母大写 UI 候选不受影响。
+function isLowercaseIdentifierForm(text) {
+  return (
+    typeof text === 'string' &&
+    !/\s/.test(text) &&
+    /[a-z]/.test(text) &&
+    text === text.toLowerCase() &&
+    /^[A-Za-z0-9_$.\/-]+$/.test(text)
+  );
+}
 
 // 把历史字典的键与 JSX 新增候选，按「在本平台产物里的真实形态」归到各平台。
 // 返回 { perPlatform, stats, pending }：
@@ -279,6 +312,13 @@ function buildCandidates({ indexes, history, jsxFound }) {
 
   // ① 历史字典的键：逐条核对在新产物里还在不在、形态变没变
   for (const [key, zh] of history) {
+    // 混合用途字面量不进自动继承（见 MIXED_USE_KEYS 注释）：旧字典里的显示用途键不得在
+    // 新版本复活成逻辑替换。
+    if (MIXED_USE_KEYS.has(key)) {
+      stats.dropped++;
+      dropped.push(key);
+      continue;
+    }
     const { file, key: bare } = common.splitScopedKey(key);
     let alive = false;
     for (const p of PLATFORMS) {
@@ -306,6 +346,10 @@ function buildCandidates({ indexes, history, jsxFound }) {
   const byForm = new Map();
   for (const [text, info] of jsxFound) {
     if (!info.jsx || history.has(text)) continue;
+    // 自动候选不进 AI：全小写裸标识符不是界面文案（4.0.0 的 `accounts` 即由此误入）。
+    if (isLowercaseIdentifierForm(text)) continue;
+    // 已知混合用途字面量同样不作为新增候选（不自动翻译 `files` / ` changed `）。
+    if (MIXED_USE_KEYS.has(text)) continue;
     for (const p of PLATFORMS) {
       const r = resolveIn(indexes[p], text);
       if (!r) continue;
@@ -1113,11 +1157,11 @@ function writeReport(file, data) {
 }
 
 module.exports = {
-  main, resolveIn, buildCandidates, toSegments,
+  main, resolveIn, isLowercaseIdentifierForm, buildCandidates, toSegments,
   diffDicts, shapeDiff, parseArgs, withInjectedLiterals,
   probeProfile, profileSummary, writePendingDraft, draftFile, failureTitle,
   buildOne, // 导出供单测：profileOnly 迁移路径的 --dry-run 不写盘（独立验收 P2）
-  ON_EXIST, ON_EXIST_MODES, DIFF_LIMIT,
+  ON_EXIST, ON_EXIST_MODES, DIFF_LIMIT, MIXED_USE_KEYS,
 };
 
 if (require.main === module) main();
