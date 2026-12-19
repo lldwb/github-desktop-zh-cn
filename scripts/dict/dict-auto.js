@@ -241,10 +241,10 @@ function withInjectedLiterals(idx, darwinOrLabels) {
 // 4.0.0 里新增的分组/认证标识（实测 9 处全为内部逻辑）——照兜底会把这些标识替换成中文、破坏功能。
 // 旧守卫按「不足 8 字符」拦短键，长度 ≥8 的单 token 仍会被兜底命中：4.0.0/4.0.1 的
 // `Enterprise`→`enterprise` 就是这样被继承成「企业版」写进字典的（更早 3.6.0/3.6.4 回填时
-// `Endpoint`→`endpoint` 也经同一路径进入字典）。实测 3.7.2/4.0.0/4.0.1 三版产物上全部
-// 202/202/203 条需要大小写兜底的历史键里，唯一被新守卫拦下的单 token 条目正是
-// `Enterprise`→`enterprise`，其余 199～202 条都是多词文案（Copy file path → Copy File Path）
-// 且全部保留；
+// `Endpoint`→`endpoint` 也经同一路径进入字典）。实测 13 个官方 Windows 产物（全历史表）：
+// 3.6.0/3.6.4 各 200→199 条兜底、拦下 `Endpoint`→`endpoint`；3.6.5～3.7.2 各 201～202 条、
+// 拦 0 条（这些产物里大写形态有精确命中）；4.0.0/4.0.1 各 203→202 条、拦下 `Enterprise`→
+// `enterprise`；保留的 199～202 条全部是多词文案（Copy file path → Copy File Path）；
 // 单 token 的书写变体（如 `GitHub.com` vs `github.com`）属域名/标识符，宁可留英文也不猜。
 function resolveIn(idx, key) {
   const { file, key: bare } = common.splitScopedKey(key);
@@ -283,6 +283,8 @@ const MIXED_USE_KEYS = new Set(['renderer.js|files', 'files', 'renderer.js| chan
 // 4.0.0 的 `accounts` 就是源码 JSX 文本 `Accounts` 经「忽略大小写」归一后误配到产物里的小写
 // 标识上，被当成新增候选送给 AI 译成「账户」写进字典。自动候选一律不收这种形态：宁可留英文，
 // 也不把内部标识翻成中文；正常的多词/首字母大写 UI 候选不受影响。
+// 字符集之外的标点（`+` / `:` / 非 ASCII 等）不在本判定内，含这些字符的无空白小写串仍由
+// scan 的 JSX 标记与人工评审兜底（已知残余风险，见 tasks.md 6.6 / 独立验收报告）。
 function isLowercaseIdentifierForm(text) {
   return (
     typeof text === 'string' &&
