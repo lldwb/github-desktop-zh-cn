@@ -106,18 +106,28 @@ function runCurl(args, opts = {}) {
   return { status: r.status, signal: r.signal, stdout: r.stdout || '', stderr: r.stderr || '' };
 }
 
-// Gitee API：返回 { code, json, body }。鉴权只通过 Authorization 头传，不打印。
-function giteeGet(apiPath) {
-  const args = ['--noproxy', '*', '--connect-timeout', '30', '-m', '90', '-w', '\n%{http_code}',
-    ...(TOKEN ? ['-H', `Authorization: Bearer ${TOKEN}`] : []), GITEE_API + apiPath];
-  const r = runCurl(args, { timeout: 100000 });
-  const raw = r.stdout || '';
-  const idx = raw.lastIndexOf('\n');
-  const code = idx >= 0 ? Number.parseInt(raw.slice(idx + 1), 10) : 0;
-  const body = idx >= 0 ? raw.slice(0, idx) : raw;
-  let json = null;
-  try { json = JSON.parse(body); } catch { /* 非 JSON 由调用方按 code/body 报错 */ }
-  return { code: Number.isFinite(code) ? code : 0, json, body, stderr: r.stderr, status: r.status };
+// Gitee API GET：返回 { code, json, body }。鉴权只通过 Authorization 头传，不打印。
+// 跨境链路偶发 TLS/连接失败（实测 2026-12-19 一次 /user 预检无 HTTP 码失败）：网络错误 / 5xx 自动重试 4 次。
+async function giteeGet(apiPath) {
+  let last = { code: 0, json: null, body: '', stderr: '', status: -1 };
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const args = ['--noproxy', '*', '--connect-timeout', '30', '-m', '90', '-w', '\n%{http_code}',
+      ...(TOKEN ? ['-H', `Authorization: Bearer ${TOKEN}`] : []), GITEE_API + apiPath];
+    const r = runCurl(args, { timeout: 100000 });
+    const raw = r.stdout || '';
+    const idx = raw.lastIndexOf('\n');
+    const code = idx >= 0 ? Number.parseInt(raw.slice(idx + 1), 10) : 0;
+    const body = idx >= 0 ? raw.slice(0, idx) : raw;
+    let json = null;
+    try { json = JSON.parse(body); } catch { /* 非 JSON 由调用方按 code/body 报错 */ }
+    last = { code: Number.isFinite(code) ? code : 0, json, body, stderr: r.stderr, status: r.status };
+    if (r.status === 0 && last.code >= 100) return last;
+    if (attempt < 4) {
+      log(`Gitee GET ${apiPath} 第 ${attempt}/4 次网络失败（curl=${r.status} HTTP=${last.code || '无'} ${cleanErr(r.stderr).slice(0, 120)}），稍后重试`);
+      await sleep(3000 * attempt);
+    }
+  }
+  return last;
 }
 
 // 仅探针清理用：DELETE 自己刚创建的测试附件（正常补传路径从不调用 DELETE）。
@@ -133,7 +143,7 @@ function giteeDelete(apiPath) {
 async function listAttachments(rid) {
   let lastErr = '';
   for (let i = 1; i <= 3; i++) {
-    const r = giteeGet(`/releases/${rid}/attach_files`);
+    const r = await giteeGet(`/releases/${rid}/attach_files`);
     if (r.code === 200 && Array.isArray(r.json)) return r.json;
     lastErr = `HTTP ${r.code || '无'}${r.stderr ? ' ' + cleanErr(r.stderr).slice(0, 160) : ''}${r.code !== 200 ? ' body=' + cleanErr(r.body).slice(0, 200) : ''}`;
     await sleep(1500 * i);
@@ -245,7 +255,7 @@ function uploadOnce(filePath, rid) {
 async function runProbe() {
   if (!TOKEN) fail('PROBE=true 需要 GITEE_TOKEN（会自建并删除测试附件）');
   log(`PROBE=true：自建 ${PROBE_CONCURRENCY} 个 ${PROBE_SIZE_MB} MiB 随机测试附件（测完即删，仅删自己创建的精确文件名/ID）`);
-  const gRel = giteeGet(`/releases/tags/${encodeURIComponent(TAG)}`);
+  const gRel = await giteeGet(`/releases/tags/${encodeURIComponent(TAG)}`);
   if (gRel.code !== 200 || !gRel.json || typeof gRel.json !== 'object' || !gRel.json.id) {
     fail(`Gitee 上找不到 ${TAG} 的发行版或 API 不可用（HTTP ${gRel.code || '无'}）`);
   }
@@ -317,9 +327,9 @@ async function runHandover() {
   if (!TOKEN) fail('HANDOVER_FROM 需要 GITEE_TOKEN');
   if (HANDOVER_FROM !== 'v1.1.3') fail(`HANDOVER_FROM 仅支持已核对白名单的 v1.1.3（收到 ${HANDOVER_FROM}）`);
   log(`配额交接预检：旧版 ${HANDOVER_FROM} → 目标 ${TAG}`);
-  const oldRel = giteeGet(`/releases/tags/${encodeURIComponent(HANDOVER_FROM)}`);
+  const oldRel = await giteeGet(`/releases/tags/${encodeURIComponent(HANDOVER_FROM)}`);
   if (oldRel.code !== 200 || !oldRel.json || typeof oldRel.json !== 'object' || !oldRel.json.id) fail(`Gitee 上找不到旧版 ${HANDOVER_FROM} 的发行版（HTTP ${oldRel.code || '无'}）`);
-  const targetRel = giteeGet(`/releases/tags/${encodeURIComponent(TAG)}`);
+  const targetRel = await giteeGet(`/releases/tags/${encodeURIComponent(TAG)}`);
   if (targetRel.code !== 200 || !targetRel.json || typeof targetRel.json !== 'object' || !targetRel.json.id) fail(`Gitee 上找不到目标 ${TAG} 的发行版（HTTP ${targetRel.code || '无'}）`);
   const oldRid = oldRel.json.id;
   const targetRid = targetRel.json.id;
@@ -377,7 +387,7 @@ async function runHandover() {
   }
   const oldAfter = await listAttachments(oldRid);
   const targetAfter = await listAttachments(targetRid);
-  const oldRelAfter = giteeGet(`/releases/tags/${encodeURIComponent(HANDOVER_FROM)}`);
+  const oldRelAfter = await giteeGet(`/releases/tags/${encodeURIComponent(HANDOVER_FROM)}`);
   const oldBodyAfter = oldRelAfter.json ? bodyHash(oldRelAfter.json) : null;
   const summary = {
     fromTag: HANDOVER_FROM, fromReleaseId: oldRid, targetTag: TAG, targetReleaseId: targetRid,
@@ -397,15 +407,26 @@ async function runHandover() {
 async function main() {
   // ── 0. 令牌与 Gitee 连通性预检 ────────────────────────────────────────────────
   if (TOKEN) {
-    const r = runCurl(['--noproxy', '*', '--connect-timeout', '30', '-m', '60', '-w', '\n%{http_code}',
-      '-H', `Authorization: Bearer ${TOKEN}`, 'https://gitee.com/api/v5/user'], { timeout: 70000 });
-    const raw = r.stdout || '';
-    const idx = raw.lastIndexOf('\n');
-    const code = idx >= 0 ? Number.parseInt(raw.slice(idx + 1), 10) : 0;
-    let json = null;
-    try { json = JSON.parse(raw.slice(0, idx)); } catch { /* ignore */ }
+    let code = 0; let json = null; let lastStatus = -1; let lastErr = '';
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      const r = runCurl(['--noproxy', '*', '--connect-timeout', '30', '-m', '60', '-w', '\n%{http_code}',
+        '-H', `Authorization: Bearer ${TOKEN}`, 'https://gitee.com/api/v5/user'], { timeout: 70000 });
+      const raw = r.stdout || '';
+      const idx = raw.lastIndexOf('\n');
+      code = idx >= 0 ? Number.parseInt(raw.slice(idx + 1), 10) : 0;
+      json = null;
+      try { json = JSON.parse(raw.slice(0, idx)); } catch { /* ignore */ }
+      lastStatus = r.status; lastErr = cleanErr(r.stderr).slice(0, 160);
+      if (code === 200 && json && json.login) break;
+      // 401/403 是令牌/权限问题，重试无意义；其余网络错误/5xx 重试
+      if (code === 401 || code === 403) break;
+      if (attempt < 5) {
+        log(`Gitee GET /user 第 ${attempt}/5 次失败（curl=${r.status} HTTP=${code || '无'} ${lastErr}），稍后重试`);
+        await sleep(3000 * attempt);
+      }
+    }
     if (code !== 200 || !json || !json.login) {
-      fail(`GITEE_TOKEN 无效或无权限访问 Gitee API（GET /user → HTTP ${code || '无'}）；Gitee 令牌须勾 projects 权限`);
+      fail(`GITEE_TOKEN 校验失败或 Gitee API 暂不可用（GET /user → curl=${lastStatus} HTTP ${code || '无'} ${lastErr}）；令牌须勾 projects 权限`);
     }
     log(`Gitee 令牌校验通过：账号 ${json.login}（不输出令牌）`);
   } else if (!DRY_RUN) {
@@ -502,7 +523,7 @@ async function main() {
   log('全部目标附件大小与 SHA256 校验通过');
 
   // ── 3. 读 Gitee 发行版与现有附件（只读；目标发行版不存在就停）────────────────────
-  const gRel = giteeGet(`/releases/tags/${encodeURIComponent(TAG)}`);
+  const gRel = await giteeGet(`/releases/tags/${encodeURIComponent(TAG)}`);
   if (gRel.code !== 200 || !gRel.json || typeof gRel.json !== 'object' || !gRel.json.id) {
     fail(`Gitee 上找不到 ${TAG} 的发行版或 API 不可用（HTTP ${gRel.code || '无'}）——不发新 Release，请先确认正文已存在`);
   }
