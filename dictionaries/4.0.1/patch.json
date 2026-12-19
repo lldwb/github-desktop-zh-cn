@@ -1,0 +1,234 @@
+{
+  "schemaVersion": 1,
+  "version": "4.0.1",
+  "generatedAt": "2026-12-19T11:50:42.801Z",
+  "generator": "scripts/dict/dict-auto.js --version 4.0.1",
+  "targets": [
+    "main.js",
+    "renderer.js"
+  ],
+  "sourcemaps": {
+    "main.js": true,
+    "renderer.js": true
+  },
+  "anchors": {
+    "injectionPoint": {
+      "text": "\n//# sourceMappingURL=",
+      "file": "main.js",
+      "placement": "before-last",
+      "expected": 1
+    },
+    "checkForUpdates": {
+      "text": "async checkForUpdates(",
+      "file": "main.js",
+      "placement": "unique",
+      "expected": 1
+    }
+  },
+  "injections": {
+    "context-menu": {
+      "enabled": true,
+      "injectionPoint": "injectionPoint",
+      "labels": {
+        "windows": {
+          "copy": "&Copy",
+          "cut": "Cu&t",
+          "delete": "Delete",
+          "paste": "&Paste",
+          "redo": "&Redo",
+          "selectall": "Select &all",
+          "undo": "&Undo"
+        },
+        "macos": {
+          "copy": "Copy",
+          "cut": "Cut",
+          "delete": "Delete",
+          "paste": "Paste",
+          "redo": "Redo",
+          "selectall": "Select All",
+          "undo": "Undo"
+        }
+      }
+    },
+    "update-control": {
+      "enabled": true,
+      "injectionPoint": "injectionPoint",
+      "methodAnchor": "checkForUpdates"
+    }
+  },
+  "evidence": {
+    "probe": {
+      "at": "2026-12-19T11:50:42.801Z",
+      "tool": "scripts/version-profile.js",
+      "platforms": [
+        "windows",
+        "macos"
+      ],
+      "archs": {
+        "windows": "x64",
+        "macos": "x64"
+      },
+      "menuSource": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts"
+    },
+    "platforms": {
+      "windows": {
+        "platform": "windows",
+        "arch": "x64",
+        "assetName": "GitHubDesktop-4.0.1-x64-full.nupkg",
+        "appVersion": "4.0.1",
+        "appDir": "lib/net45/resources/app",
+        "files": {
+          "main.js": {
+            "bytes": 237166,
+            "sha256": "ed7b5643a4c802c666e4cadbed4751ef7d57b846b6da2df70d35cbd52c4aa15d"
+          },
+          "renderer.js": {
+            "bytes": 4225600,
+            "sha256": "df3eb963fd15715825a73f28309f16f559885dba9c1400c80b7baffaa4884bff"
+          },
+          "package.json": {
+            "bytes": 551,
+            "sha256": "dd761a881fbb0419882e06d173768db825805f3ff201acdcb370dae3240ae289"
+          }
+        },
+        "sourcemaps": {
+          "main.js": {
+            "present": true,
+            "sourcesContent": true
+          },
+          "renderer.js": {
+            "present": true,
+            "sourcesContent": true
+          }
+        },
+        "anchors": {
+          "injectionPoint": 1,
+          "checkForUpdates": 1
+        },
+        "labels": {
+          "undo": {
+            "label": "&Undo",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:157"
+          },
+          "redo": {
+            "label": "&Redo",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:158"
+          },
+          "cut": {
+            "label": "Cu&t",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:160"
+          },
+          "copy": {
+            "label": "&Copy",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:161"
+          },
+          "paste": {
+            "label": "&Paste",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:162"
+          },
+          "selectall": {
+            "label": "Select &all",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:164"
+          },
+          "delete": {
+            "label": "Delete",
+            "origin": "electron-default",
+            "bundleLiteralCount": 0,
+            "source": "electron-default"
+          }
+        }
+      },
+      "macos": {
+        "platform": "macos",
+        "arch": "x64",
+        "assetName": "GitHub.Desktop-x64.zip",
+        "appVersion": "4.0.1",
+        "appDir": "GitHub Desktop.app/Contents/Resources/app",
+        "files": {
+          "main.js": {
+            "bytes": 234918,
+            "sha256": "4c96b4bb1d2667b65d2a8570a7777e6ad0c412413eca683cfa85de8ff1d1ed53"
+          },
+          "renderer.js": {
+            "bytes": 4205173,
+            "sha256": "9b64a7ed9ff35708f4fbaf8d89ef088834945610e9acb2375702196593185911"
+          },
+          "package.json": {
+            "bytes": 551,
+            "sha256": "dd761a881fbb0419882e06d173768db825805f3ff201acdcb370dae3240ae289"
+          }
+        },
+        "sourcemaps": {
+          "main.js": {
+            "present": true,
+            "sourcesContent": true
+          },
+          "renderer.js": {
+            "present": true,
+            "sourcesContent": true
+          }
+        },
+        "anchors": {
+          "injectionPoint": 1,
+          "checkForUpdates": 1
+        },
+        "labels": {
+          "undo": {
+            "label": "Undo",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:157"
+          },
+          "redo": {
+            "label": "Redo",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:158"
+          },
+          "cut": {
+            "label": "Cut",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:160"
+          },
+          "copy": {
+            "label": "Copy",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:161"
+          },
+          "paste": {
+            "label": "Paste",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:162"
+          },
+          "selectall": {
+            "label": "Select All",
+            "origin": "build-default-menu",
+            "bundleLiteralCount": 1,
+            "source": "webpack://github-desktop-build/./app/src/main-process/menu/build-default-menu.ts:164"
+          },
+          "delete": {
+            "label": "Delete",
+            "origin": "electron-default",
+            "bundleLiteralCount": 0,
+            "source": "electron-default"
+          }
+        }
+      }
+    }
+  }
+}
