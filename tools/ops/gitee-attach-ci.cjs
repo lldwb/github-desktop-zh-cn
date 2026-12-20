@@ -68,7 +68,9 @@ const HANDOVER_V113_ALLOWLIST = new Set([
 ]);
 const ONLY = String(process.env.ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const DL_DIR = process.env.GITEE_ATTACH_DIR || path.join(os.tmpdir(), `gitee-attach-${TAG}`);
-// GitHub 托管 runner 到 Gitee 上传大文件很慢（实测单连接 ~11KB/s）：默认值按「多连接并行 + 长跑」设置；
+// GitHub 托管 runner 到 Gitee 上传大文件带宽不稳定：2026-12-20 v1.2.0 实测 10 并发时每连接被压到约
+// 11–16KB/s（聚合 ~99–101KiB/s，且有连接在 54–65MiB 被网关断流）；并发结束后的单文件续传达到
+// ~1.2MiB/s（100.6MB 用 82s）。默认值按「多连接并行 + 长跑 + 重试」设置；若慢了可用 ONLY 分批或单文件续跑。
 // 本机/小文件可自行调小；PROBE 模式下用短超时与更密的进度日志量测吞吐。
 const ATTEMPTS = positiveInt('GITEE_UPLOAD_ATTEMPTS', PROBE ? 1 : 6);
 const MAX_TIME = positiveInt('GITEE_UPLOAD_MAX_TIME', PROBE ? 180 : 14400);

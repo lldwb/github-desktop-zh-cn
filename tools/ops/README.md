@@ -24,7 +24,7 @@ CI / Release 运维探针：**匿名 API 只读、零依赖、自包含**，仓�
 | 工具 | 用途 | 跑法 |
 |------|------|------|
 | `gitee-attach.cjs` | 本机直连 Gitee 的发版后补传：下载 GitHub 附件并按 SHA256SUMS 校验 → 配额交接（删其它发行版的附件、旧版正文补 GitHub 链接）→ 按名字+大小补传（排除 `-darwin-` 过渡别名）→ 列最终清单 | `GITEE_TOKEN=… node tools/ops/gitee-attach.cjs <tag>` |
-| `gitee-attach-ci.cjs` | 给 `.github/workflows/gitee-attach.yml`（`workflow_dispatch`）用的 GitHub 托管 runner 版本：Node 内置 https 并发流式上传（默认并发 14、单次上限 4h、每 60s 进度），只补缺、不覆盖同名不同大小；默认只传 GitHub Release 资产去掉 `-darwin-` 过渡别名后的产物 + SHA256SUMS。`HANDOVER_FROM=v1.1.3` 时按白名单先删旧版 11 个附件做配额交接（删除前核对 GitHub 同名同大小备份、记录逐条响应，`DRY_RUN=true` 只预检）；`PROBE=true` 自建测试附件测并发吞吐后立即删除（只删自己创建的精确名字/ID）；runner 出口很慢，整趟可能数小时 | Actions：`gh workflow run gitee-attach.yml -f tag=v1.2.0 [-f dry_run=true] [-f probe=true] [-f handover_from=v1.1.3]`；本地：`TAG=<tag> GITEE_TOKEN=… node tools/ops/gitee-attach-ci.cjs` |
+| `gitee-attach-ci.cjs` | 给 `.github/workflows/gitee-attach.yml`（`workflow_dispatch`）用的 GitHub 托管 runner 版本：Node 内置 https 并发流式上传（默认并发 14、单次上限 4h、每 60s 进度），只补缺、不覆盖同名不同大小；默认只传 GitHub Release 资产去掉 `-darwin-` 过渡别名后的产物 + SHA256SUMS。`HANDOVER_FROM=v1.1.3` 时按白名单先删旧版 11 个附件做配额交接（删除前核对 GitHub 同名同大小备份、记录逐条响应，`DRY_RUN=true` 只预检）；`PROBE=true` 自建测试附件测并发吞吐后立即删除（只删自己创建的精确名字/ID）；10 并发时 runner 出口被压到每连接约 11–16 KB/s（聚合约 100 KiB/s，偶发断流）；并发结束后的单文件续传实测约 1.2 MiB/s（100.6 MB 用 82s），慢时建议 `only=` 分批或单文件续跑 | Actions：`gh workflow run gitee-attach.yml -f tag=v1.2.0 [-f dry_run=true] [-f probe=true] [-f handover_from=v1.1.3]`；本地：`TAG=<tag> GITEE_TOKEN=… node tools/ops/gitee-attach-ci.cjs` |
 
 ## 约定
 
