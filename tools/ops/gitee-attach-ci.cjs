@@ -28,10 +28,10 @@
 //                         DRY_RUN=true 时只预检并打印 HANDOVER_PLAN 不删除；默认补传路径本身仍不删任何附件
 //   GITEE_ATTACH_DIR      可选，下载缓存目录（默认系统临时目录）；本地复用已下载文件时指定
 //   GITEE_UPLOAD_CONCURRENCY / GITEE_UPLOAD_ATTEMPTS / GITEE_UPLOAD_MAX_TIME /
-//   GITEE_UPLOAD_SPEED_LIMIT / GITEE_UPLOAD_SPEED_TIME / GITEE_UPLOAD_PROGRESS_MS
-//                         可选，并发数 / 重试次数 / 单次最长秒数 / 低速中止阈值 / 进度间隔；一般不用改
-//                         （补传默认并发 14、单次最长 14400s=4h、重试 2 次、低速<1000B/s 持续 120s 中止、
-//                          每 60000ms 打一条实时进度；探针默认 3 连接×6MiB/180s/15s 进度）
+//   GITEE_UPLOAD_SPEED_LIMIT / GITEE_UPLOAD_SPEED_TIME / GITEE_UPLOAD_SOCKET_IDLE_MS / GITEE_UPLOAD_PROGRESS_MS
+//                         可选，并发数 / 重试次数 / 单次最长秒数 / 低速中止阈值 / socket 空闲超时 / 进度间隔；一般不用改
+//                         （补传默认并发 14、单次最长 14400s=4h、重试 6 次、低速<1000B/s 持续 120s 中止、
+//                          socket 空闲 180s 才放弃并重试、每 60000ms 打一条实时进度；探针默认 3 连接×6MiB/180s/15s 进度）
 //   GITEE_PROBE_CONCURRENCY / GITEE_PROBE_SIZE_MB  可选，探针并发数（默认 3）与单文件 MiB（默认 6）
 // 退出码：0 = 附件齐且核对通过（或 dry-run / 探针成功）；1 = 失败。
 'use strict';
@@ -70,10 +70,11 @@ const ONLY = String(process.env.ONLY || '').split(',').map((s) => s.trim()).filt
 const DL_DIR = process.env.GITEE_ATTACH_DIR || path.join(os.tmpdir(), `gitee-attach-${TAG}`);
 // GitHub 托管 runner 到 Gitee 上传大文件很慢（实测单连接 ~11KB/s）：默认值按「多连接并行 + 长跑」设置；
 // 本机/小文件可自行调小；PROBE 模式下用短超时与更密的进度日志量测吞吐。
-const ATTEMPTS = positiveInt('GITEE_UPLOAD_ATTEMPTS', PROBE ? 1 : 2);
+const ATTEMPTS = positiveInt('GITEE_UPLOAD_ATTEMPTS', PROBE ? 1 : 6);
 const MAX_TIME = positiveInt('GITEE_UPLOAD_MAX_TIME', PROBE ? 180 : 14400);
 const SPEED_LIMIT = positiveInt('GITEE_UPLOAD_SPEED_LIMIT', PROBE ? 1 : 1000);
 const SPEED_TIME = positiveInt('GITEE_UPLOAD_SPEED_TIME', PROBE ? 180 : 120);
+const SOCKET_IDLE_MS = positiveInt('GITEE_UPLOAD_SOCKET_IDLE_MS', PROBE ? 60000 : 180000);
 const CONCURRENCY = positiveInt('GITEE_UPLOAD_CONCURRENCY', PROBE ? 3 : 14);
 const PROGRESS_EVERY_MS = positiveInt('GITEE_UPLOAD_PROGRESS_MS', PROBE ? 15000 : 60000);
 const PROBE_CONCURRENCY = positiveInt('GITEE_PROBE_CONCURRENCY', 3);
@@ -217,7 +218,8 @@ function uploadOnce(filePath, rid) {
         res.on('end', () => finish({ http: res.statusCode || 0 }));
         res.on('error', (e) => finish({ status: -1, error: e.message || String(e) }));
       });
-      req.setTimeout(30000, () => { req.destroy(new Error('socket idle > 30s')); });
+      req.on('socket', (socket) => { socket.setKeepAlive(true, 10000); socket.setNoDelay(true); });
+      req.setTimeout(SOCKET_IDLE_MS, () => { req.destroy(new Error(`socket idle > ${Math.round(SOCKET_IDLE_MS / 1000)}s`)); });
       req.on('error', (e) => finish({ status: -1, error: e.message || String(e) }));
       req.write(pre);
       rs = fs.createReadStream(filePath);
